@@ -29,6 +29,13 @@ QLabel {{ background: transparent; }}
 QLabel#brand {{ font-size: 21pt; font-weight: 700; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#range {{ font-size: 14pt; font-weight: 600; }}
+QLabel#badgeName {{ font-size: 19pt; font-weight: 600; }}
+QLabel#badgeDescription {{ font-size: 13pt; color: #DFCDD9; }}
+QDialog#badgeDetail {{ background: #282332; border: 1px solid #796780; }}
+QFrame#albumShade {{ background: rgba(10, 8, 16, 190); }}
+QLabel#stampArt {{ background: #211D2B; }}
+QFrame#stampSheet, QFrame#stampEmpty {{ background: #463C52; }}
+QFrame#stampEarned {{ background: {MINT}; }}
 QLabel#total {{ color: {MINT}; }}
 QLabel#status {{ color: {MINT}; }}
 QLabel[state="error"], QLabel#muted[state="error"], QLabel#status[state="error"] {{ color: {ERROR}; }}

@@ -9,6 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QLineEdit, QSystemTrayIcon
 
 from qiaoqiao.app import Controller
+from qiaoqiao.achievements import Album, Earned
 from qiaoqiao.backup import Backup, read_backup, write_backup
 from qiaoqiao.keys import PhysicalEvent
 from qiaoqiao.storage import Database
@@ -81,6 +82,99 @@ class BackupAppTests(unittest.TestCase):
         self.assertTrue(self.controller.import_action.isEnabled())
         self.errors.assert_called_once()
         self.assertTrue(self.controller.persistence.flush())
+
+    def test_full_export_captures_latest_extent_and_unsaved_award_together(self):
+        path = self.directory / "full.qiaoqiao.json"
+        self.tap()
+        self.controller.start_export(path, self.yesterday, self.yesterday, full=True)
+        self.tap("10")
+        self.controller._poll_transfer(wait=True)
+        backup = read_backup(path)
+        self.assertEqual((backup.start, backup.end), (self.today, self.today))
+        restored = Album.from_snapshot(backup.achievements)
+        self.assertEqual(restored.total, 1)
+        self.assertEqual(restored.unlocks["first_press"], self.controller.model.album.unlocks["first_press"])
+        self.assertIsNotNone(restored.unlocks["first_press"].minute)
+
+    def test_full_and_explicit_partial_restore_at_identical_dates(self):
+        counts = {(self.today.isoformat(), "1e"): 7}
+        incoming = Album.rebuild(counts)
+        incoming.merge({"alphabet": Earned("2024-01-01")})
+        file = write_backup(self.directory / "full.json", counts, None, None, incoming.snapshot())
+        backup = read_backup(file)
+        for mode in ("custom", "all"):
+            self.controller._preview_import(backup)
+            dialog = self.controller._data_dialog
+            self.assertEqual(dialog.mode, "all")
+            dialog.confirm.click()
+            dialog.mode_buttons[mode].click()
+            self.assertFalse(dialog.submit_button.isEnabled())
+            dialog.confirm.click()
+            dialog.accept()
+            self.controller._poll_transfer(wait=True)
+            self.assertEqual("alphabet" in self.controller.model.album.unlocks, mode == "all")
+        self.assertEqual(self.database.load_model().album.unlocks, self.controller.model.album.unlocks)
+        self.controller.start_import(self.incoming({}), self.today, self.today)
+        self.controller._poll_transfer(wait=True)
+        self.assertEqual(self.controller.model.album.total, 0)
+        self.assertIn("alphabet", self.controller.model.album.unlocks)
+
+    def test_badges_only_can_be_exported_and_confirmed_without_deleting_statistics(self):
+        empty = Album.rebuild({})
+        empty.merge({"old_friend": Earned("2024-01-01")})
+        self.controller.model.album = empty
+        self.controller.export_data()
+        dialog = self.controller._data_dialog
+        dialog.mode_buttons["all"].click()
+        self.assertEqual(dialog.selected_range(), (None, None))
+        self.assertIn("1 枚", dialog.warning_label.text())
+        self.assertIn("保留目标设备的统计", dialog.warning_label.text())
+        dialog.reject()
+        path = self.directory / "awards.qiaoqiao.json"
+        self.controller.start_export(path, None, None, full=True)
+        self.controller._poll_transfer(wait=True)
+        self.tap()
+        backup = read_backup(path)
+        self.controller._preview_import(backup)
+        dialog = self.controller._data_dialog
+        self.assertIn("无统计范围", dialog.summary_label.text())
+        self.assertFalse(dialog.mode_buttons["custom"].isEnabled())
+        dialog.confirm.click()
+        dialog.accept()
+        self.controller._poll_transfer(wait=True)
+        self.assertIsNone(self.controller._transfer_path)
+        self.assertEqual(self.database.load_model().album.total, 1)
+        self.assertFalse((self.directory / "backups").exists())
+
+    def test_album_from_tray_keyboard_detail_focus_and_history(self):
+        window = self.controller.window
+        window.open_day(self.yesterday)
+        window.set_keyboard_layout("60")
+        self.controller.milestone_action.setChecked(False)
+        window.hide()
+        self.tap()
+        self.controller.restore_window()
+        window.tabs.setCurrentIndex(2)
+        self.assertEqual(window.tabs.tabText(2), "成就纪念册")
+        self.assertIn("1 / 6", window.album.counter.text())
+        for index in (0, 1):
+            button = window.album.buttons[index]
+            self.assertTrue(all(not img.isNull() for img in button.images.values()))
+            button.setFocus()
+            QTest.keyClick(button, Qt.Key.Key_Return)
+            APPLICATION.processEvents()
+            detail = window.album.detail
+            self.assertIsNotNone(detail)
+            expected = self.controller.model.album.unlocks["first_press"].display() if index == 0 else "尚未达成"
+            self.assertEqual(detail.time.text(), expected)
+            QTest.keyClick(detail, Qt.Key.Key_Escape)
+            APPLICATION.processEvents()
+            self.assertIsNone(window.album.detail)
+            self.assertIs(window.focusWidget(), button)
+        self.assertEqual(window.tabs.currentIndex(), 2)
+        window.tabs.setCurrentIndex(0)
+        self.assertEqual(window.anchor, self.yesterday)
+        self.assertEqual(window.keyboard_layout.layout_id, "60")
 
     def test_import_replaces_lower_values_refreshes_both_tabs_and_rebases_milestone(self):
         original = {
@@ -182,6 +276,7 @@ class BackupAppTests(unittest.TestCase):
 
     def test_committed_import_is_reconciled_on_system_exit_before_poll(self):
         self.tap()
+        original_award = self.controller.model.album.unlocks["first_press"]
         backup = self.incoming({(self.today.isoformat(), "30"): 50})
         self.controller.start_import(backup, self.today, self.today)
         self.controller.persistence.import_future.result(timeout=3)
@@ -189,6 +284,9 @@ class BackupAppTests(unittest.TestCase):
         with patch.object(APPLICATION, "quit"):
             self.assertTrue(self.controller.request_exit(system=True))
         self.assertEqual(self.database.load(), {(self.today.isoformat(), "30"): 50})
+        restored = self.database.load_model().album
+        self.assertEqual(restored.unlocks["first_press"], original_award)
+        self.assertEqual(restored.key_totals, {"30": 50})
         self.assertTrue(self.controller.closed)
 
     def test_busy_import_prevents_second_operation_and_normal_exit(self):
@@ -364,6 +462,20 @@ class BackupDialogTests(unittest.TestCase):
         dialog.end_edit.setDate(QDate(2024, 3, 1))
         self.assertEqual(dialog.selected_range(), (backup.start, backup.end))
         self.assertIn("100", dialog.summary_label.text())
+
+    def test_future_statistics_require_a_partial_import_until_local_date_catches_up(self):
+        today = date.today()
+        tomorrow = today + timedelta(days=1)
+        counts = {(d.isoformat(), "1e"): 5 for d in (today, tomorrow)}
+        album = Album.rebuild(counts).snapshot()
+        backup = Backup(today, tomorrow, counts, "0.4.3", "2026-03-01T10:00:00+08:00", album)
+        dialog = self.dialog({}, backup)
+        self.assertEqual(dialog.selected_range(), (today, today))
+        self.assertEqual(dialog.mode, "custom")
+        self.assertFalse(dialog.mode_buttons["all"].isEnabled())
+        self.assertIn("核对两台设备的日期", dialog.warning_label.text())
+        with self.assertRaisesRegex(ValueError, "全部位于未来"):
+            BackupDialog({}, Backup(tomorrow, tomorrow, {}, "0.4.3", backup.exported_at, album))
 
 
 if __name__ == "__main__":

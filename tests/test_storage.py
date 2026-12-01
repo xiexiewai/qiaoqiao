@@ -41,7 +41,7 @@ class StorageTests(unittest.TestCase):
 
     def test_newer_schema_is_not_silently_downgraded(self):
         with closing(sqlite3.connect(self.database.path)) as connection:
-            connection.execute("PRAGMA user_version=2")
+            connection.execute("PRAGMA user_version=3")
         with self.assertRaises(RuntimeError):
             self.database.initialize()
 
@@ -49,10 +49,10 @@ class StorageTests(unittest.TestCase):
         started, finish = threading.Event(), threading.Event()
         actual_save = self.database.save
 
-        def slow_save(values):
+        def slow_save(values, album):
             started.set()
             self.assertTrue(finish.wait(3))
-            actual_save(values)
+            actual_save(values, album)
 
         self.database.save = slow_save
         model = CounterModel()
@@ -72,7 +72,7 @@ class StorageTests(unittest.TestCase):
 
     def test_write_failure_keeps_latest_unsaved_totals_for_retry(self):
         actual_save = self.database.save
-        self.database.save = lambda values: (_ for _ in ()).throw(OSError("disk full"))
+        self.database.save = lambda *args: (_ for _ in ()).throw(OSError("disk full"))
         model = CounterModel()
         persistence = Persistence(model, self.database)
         try:
@@ -123,14 +123,14 @@ class StorageTests(unittest.TestCase):
                 original_save = self.database.save
                 calls = []
 
-                def save(values):
+                def save(values, album):
                     calls.append(dict(values))
                     if len(calls) == 1:
                         started.set()
                         self.assertTrue(finish.wait(3))
                         if fail_old:
                             raise OSError("old failure")
-                    original_save(values)
+                    original_save(values, album)
 
                 model = CounterModel({("2026-10-09", "1e"): 100})
                 model.dirty.add(("2026-10-09", "1e"))

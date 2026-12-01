@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from qiaoqiao.backup import MAX_COUNT, read_backup, write_backup
+from qiaoqiao.achievements import Album
 
 
 class BackupTests(unittest.TestCase):
@@ -140,6 +141,38 @@ class BackupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             write_backup(self.path, {("2026-10-09", "1e"): -1}, self.start, self.end)
         self.assertEqual(self.path.read_bytes(), original)
+
+    def test_v2_corrupt_awards_progress_and_ranges_are_rejected_even_if_resigned(self):
+        album = Album.rebuild(self.counts)
+        write_backup(self.path, self.counts, None, None, album.snapshot())
+        original = json.loads(self.path.read_text(encoding="utf-8"))
+        for corrupt in (
+            lambda a: a.update(rules_version=999),
+            lambda a: a["unlocks"].append(a["unlocks"][0]),
+            lambda a: a["unlocks"][0].update(earned_minute="24:18"),
+            lambda a: a["unlocks"][0].update(achievement_id="unknown"),
+            lambda a: a["unlocks"].clear(),
+            lambda a: a["progress"].update(total=True),
+            lambda a: a["progress"]["active_days"].append("2021-01-01"),
+            lambda a: a["progress"]["letters"].append([]),
+            lambda a: a["progress"].update(arrows=["e0_50"]),
+            lambda a: a["progress"]["key_totals"].update({"1e": False}),
+        ):
+            payload = deepcopy(original)
+            corrupt(payload["achievements"])
+            self.write_payload(payload)
+            with self.assertRaises(ValueError):
+                read_backup(self.path)
+        payload = deepcopy(original)
+        payload["date_range"]["start"] = "2000-01-01"
+        self.write_payload(payload)
+        with self.assertRaisesRegex(ValueError, "范围"):
+            read_backup(self.path)
+        payload = deepcopy(original)
+        payload["achievements"]["unlocks"][0]["earned_minute"] = "00:00"
+        self.write_payload(payload, checksum=False)
+        with self.assertRaisesRegex(ValueError, "校验失败"):
+            read_backup(self.path)
 
 
 if __name__ == "__main__":

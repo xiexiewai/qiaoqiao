@@ -16,7 +16,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageBox, QStyle, QSystemTrayIcon
 
 from .backup import Backup, read_backup, write_backup
-from .core import MILESTONE_INTERVAL, CounterModel, MilestoneTracker
+from .core import MILESTONE_INTERVAL, MilestoneTracker
 from .pet import PetWindow
 from .raw_input import RawInputListener
 from .runtime import Runtime, parse_runtime
@@ -127,7 +127,7 @@ class Controller(QObject):
         self.application = application
         self.database = database
         self.runtime = runtime or Runtime(True, database.path.parent)
-        self.model = CounterModel(database.load())
+        self.model = database.load_model()
         self.persistence = Persistence(self.model, database)
         self.settings = QSettings(str(self.runtime.directory / "preferences.ini"), QSettings.Format.IniFormat)
         self._saved_milestone_day, self._saved_milestone_threshold = self._read_milestone_checkpoint()
@@ -250,7 +250,8 @@ class Controller(QObject):
         self.settings.sync()
 
     def _key(self, event):
-        day = datetime.now().date()
+        now = datetime.now()
+        day = now.date()
         if self.persistence.import_future is not None:
             # Track only physical hold/release state while counts are paused.
             # A key held across the restore must not be counted again on repeat.
@@ -259,7 +260,7 @@ class Controller(QObject):
         # Rebase before accepting the first event of a new day, so it is neither
         # swallowed into the baseline nor counted twice. No settings I/O here.
         self._sync_milestone_day(day)
-        if self.model.accept(event, day):
+        if self.model.accept(event, day, minute=now.strftime("%H:%M")):
             previous_threshold = self.milestones.pending
             self.milestones.record_press()
             # Feedback follows accepted physical presses, so key repeat never
@@ -442,21 +443,23 @@ class Controller(QObject):
         self._data_flow = True
         self._update_data_actions()
         self.restore_window()
-        dialog = BackupDialog(self.model.counts, parent=self.window)
-        self._open_data_dialog(dialog, lambda chosen: self._choose_export_path(*chosen.selected_range()))
+        dialog = BackupDialog(self.model.counts, parent=self.window, badge_count=len(self.model.album.unlocks))
+        self._open_data_dialog(dialog, lambda chosen: self._choose_export_path(
+            *chosen.selected_range(), full=chosen.mode == "all"))
 
-    def _choose_export_path(self, start: date, end: date) -> None:
+    def _choose_export_path(self, start: date | None, end: date | None, full: bool) -> None:
         dialog = QFileDialog(self.window, "保存敲敲备份")
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
         dialog.setNameFilter("敲敲备份 (*.qiaoqiao.json)")
         dialog.setDefaultSuffix("qiaoqiao.json")
-        dialog.selectFile(f"Qiaoqiao-{start.isoformat()}_{end.isoformat()}.qiaoqiao.json")
+        label = "full" if full else f"{start.isoformat()}_{end.isoformat()}"
+        dialog.selectFile(f"Qiaoqiao-{label}.qiaoqiao.json")
         self._open_data_dialog(
-            dialog, lambda chosen: self.start_export(Path(chosen.selectedFiles()[0]), start, end),
+            dialog, lambda chosen: self.start_export(Path(chosen.selectedFiles()[0]), start, end, full=full),
         )
 
-    def start_export(self, path: Path, start: date, end: date) -> None:
+    def start_export(self, path: Path, start: date | None, end: date | None, *, full: bool = False) -> None:
         if self._transfer_kind is not None or self.closed or self.exiting:
             raise RuntimeError("已有数据操作正在执行。")
         if not path.name.lower().endswith(".qiaoqiao.json"):
@@ -464,7 +467,8 @@ class Controller(QObject):
         # Capture once on the GUI thread; serialization and file I/O use the
         # existing worker, while incoming keys continue to update the live model.
         snapshot = dict(self.model.counts)
-        future = self.persistence.executor.submit(write_backup, path, snapshot, start, end)
+        achievements = self.model.album.snapshot() if full else None
+        future = self.persistence.executor.submit(write_backup, path, snapshot, start, end, achievements)
         self._transfer_future = future
         self._transfer_path = path
         self._transfer_kind = "export"
@@ -492,21 +496,27 @@ class Controller(QObject):
         self.refresh()
 
     def _preview_import(self, backup: Backup) -> None:
-        dialog = BackupDialog(self.model.counts, backup, self.window)
+        dialog = BackupDialog(self.model.counts, backup, self.window, badge_count=len(self.model.album.unlocks))
         self._open_data_dialog(
-            dialog, lambda chosen: self.start_import(backup, *chosen.selected_range()),
+            dialog, lambda chosen: self.start_import(backup, *chosen.selected_range(), full=chosen.mode == "all"),
         )
 
-    def start_import(self, backup: Backup, start: date, end: date) -> None:
+    def start_import(self, backup: Backup, start: date | None, end: date | None, *, full: bool = False) -> None:
         if self._transfer_kind is not None or self.closed or self.exiting:
             raise RuntimeError("已有数据操作正在执行。")
         totals = backup.select(start, end)
+        if end and end > date.today():
+            raise ValueError("导入范围不能晚于本机今天，请核对两台设备的日期。")
+        if full and (backup.achievements is None or (start, end) != (backup.start, backup.end)):
+            raise ValueError("完整恢复必须选择换机备份的整个范围。")
+        if start is None and not full:
+            raise ValueError("仅含徽章的文件必须完整恢复。")
         path = self.runtime.directory / "backups" / (
             f"before-import-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:12]}.qiaoqiao.json"
         )
-        self.persistence.begin_import(start, end, totals, path)
-        self._transfer_path = path
-        self._import_span = (start, end)
+        self.persistence.begin_import(start, end, totals, path, backup.achievements if full else None)
+        self._transfer_path = path if start else None
+        self._import_span = (start, end) if start else None
         self._transfer_kind = "import"
         self._data_flow = True
         self._update_data_actions()
@@ -525,7 +535,7 @@ class Controller(QObject):
                 committed = True
                 self.window.invalidate_counts()
                 today = datetime.now().date()
-                if self._import_span[0] <= today <= self._import_span[1]:
+                if self._import_span and self._import_span[0] <= today <= self._import_span[1]:
                     self.pet.clear_celebration()
                     self.milestones.reset(today, sum(self.model.totals("day", today).values()))
                     self._save_milestone_preferences()
@@ -560,11 +570,11 @@ class Controller(QObject):
             self._end_data_flow()
             if notify:
                 if kind == "import":
-                    self._show_result(
-                        "导入完成",
-                        f"已覆盖 {self._import_span[0]} 至 {self._import_span[1]}，范围外数据保留。\n"
-                        f"原数据备份：\n{self._transfer_path}",
-                    )
+                    message = "已恢复纪念册，本机统计已保留。"
+                    if self._import_span:
+                        start, end = self._import_span
+                        message = f"已覆盖 {start} 至 {end}，范围外数据保留。\n原数据备份：\n{self._transfer_path}"
+                    self._show_result("导入完成", message)
                 elif kind == "export":
                     self._show_result("导出完成", f"备份已保存：\n{self._transfer_path}")
         self.refresh()

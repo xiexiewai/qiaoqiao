@@ -60,6 +60,8 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 | `qiaoqiao/keys.py` | 扫描码归一化、物理键标识、标准 104 键基础数据 |
 | `qiaoqiao/layouts.py` | 显示布局预设及几何位置，复用已有物理键标识 |
 | `qiaoqiao/core.py` | 纯计数、长按去重、设备按住状态、日期与趋势聚合、里程碑阈值状态 |
+| `qiaoqiao/achievements.py` | 六项成就定义、历史补发、实时授予、永久记录合并和聚合进度快照 |
+| `qiaoqiao/album_view.py` | 三列两行的邮票纪念册和只读详情，资源位于 `assets/achievements/` |
 | `qiaoqiao/storage.py` | 数据库结构、事务、批量保存和失败恢复 |
 | `qiaoqiao/backup.py` | 备份格式、范围筛选、严格校验和原子文件写入，不依赖 Qt |
 | `qiaoqiao/raw_input.py` | Windows 原生消息、输入解析、设备和会话事件 |
@@ -117,7 +119,7 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 
 ### 趋势视图
 
-- 默认打开“键盘热区”，同窗口提供“趋势视图”；切换 tab 保留键盘页原有日期及布局。
+- 默认打开“键盘热区”，同窗口提供“趋势视图”和“成就纪念册”；切换 tab 保留键盘页原有日期及布局。
 - 趋势以电脑本地今天为基准：近 7 天含今天，本周从周一起，本月按自然月，均统计截至当前。
 - 卡片、折线、排行和日历使用同一快照，包含所有物理键及尚未保存的计数，不受显示布局筛选。
 - 历史缺失日标为“无记录”，折线断开，不把未运行日期推断为零次；今天无记录显示截至当前的 0。
@@ -127,6 +129,10 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 
 ### 数据备份与导入
 
+- 按月、自定义及自动备份沿用 v1；“完整换机备份”使用 v2，同时包含全部每日统计、永久徽章和可续接的聚合进度。
+- 完整恢复且最终统计与文件相同时直接采用快照，按本机当前日对齐方向键；保留范围外统计时按最终统计重建。
+- v1 和 v2 日期子范围只恢复区间统计并重建进度。无统计范围的 v2 只合并徽章，不删除本机统计。
+- 同徽章合并取最早有依据的日期，同日优先已知分钟。恢复自动备份保留已授予徽章。
 - 导入以声明范围或用户选定的子范围完整替换；先删除范围内记录，再插入文件记录，不累加。
 - 文件缺失的日期或按键清除本机记录；范围外数据保留。空备份有效，确认后清空所选范围。
 - 起止日期均包含；按月导出对历史月份取整月、当月截至今天；全部记录使用已记录日期的首尾。
@@ -162,7 +168,8 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 - 源码默认开发模式；开发模式不能指向正式目录。不要绕过 `parse_runtime()` 的校验。
 - 测试使用临时目录或 `work/` 下的独立目录，不读取、复制或修改用户正式统计来生成测试数据。
 - 不硬编码本机用户名、个人安装目录或 `D:\qiaoqiao`；路径从项目位置或运行配置解析。
-- 数据库仅保存 `daily_counts(day, key_id, count)` 聚合值，当前 `PRAGMA user_version=1`。
+- 数据库 v2 将 `daily_counts(day, key_id, count)`、`achievement_unlocks` 和 `achievement_progress` 在同一事务保存。升级 v1 时从每日统计补发徽章，分钟留空。
+- 成就使用与计数相同的有效按下及本地时钟，独立于千次提醒。每枚仅保留首次达成日期或分钟；方向键按自然日及独立物理方向键判定。
 - 不记录输入文字、按键顺序、逐次按键时间或应用名称；设备句柄和按住状态只保留在内存。
 - 日志仅用于错误诊断，不能输出逐键事件或原始输入包。
 - 保存使用绝对累计值的事务 UPSERT，不改成可能重复累加的增量重试。
@@ -204,7 +211,8 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 - 总数保留 `QLabel` 的完整文本与可访问名称，超大数值在固定宽度区域水平滚动，不撑宽窗口。
 - 键盘热区沿用上部时间/日期/统计、中部键盘、底部布局/保存状态的顺序；布局切换不应使工具栏跳动。
 - 趋势页使用顶部四张数据卡片、左侧折线与日历、右侧排行的紧凑布局，图表不用嵌套卡片。
-  两页共用监听和保存状态，趋势页隐藏布局选择器；小窗口和极大数值通过滚动保护。
+  三页共用监听和保存状态，仅键盘页显示布局选择器；小窗口和极大数值通过滚动保护。
+- 纪念册仅在可见时刷新；点击邮票只展示名称、描述、获得方式和达成时间，支持键盘开启、Esc 关闭及焦点恢复。
 - 图标按钮优先使用 Qt `QStyle.StandardPixmap`，并提供 tooltip 和可访问名称。
 - 时段、导航和日期使用原生 Qt 控件的像素绘制子类，只替换外观，保留互斥选择、键盘激活、日期编辑及日历弹窗。
 - 布局使用互斥菜单，不用自由文本输入替代。菜单、日历、滚动条和托盘菜单同步使用暗色主题。
@@ -263,6 +271,7 @@ git diff --check
 | 趋势 | `test_core.py` + `test_trends.py` + `test_app.py`：时间边界、缺失日、排行、图表交互、刷新节流、托盘及保存恢复 |
 | 持久化 | `test_storage.py`：事务回滚、幂等、失败后最新值重试、退出前刷盘 |
 | 数据备份 / 导入 | `test_backup.py` + `test_storage.py` + `test_backup_app.py`：格式校验、日期覆盖、空范围清除、自动备份与恢复、旧保存隔离、失败恢复、界面确认和退出协调 |
+| 纪念册 / 换机 | `test_achievements.py`、`test_backup.py` 和 `test_backup_app.py`：授予精度、迁移回滚、跨日、直接恢复或重建进度、永久徽章合并与详情交互 |
 | 布局 | `test_layouts.py` + `test_app.py`：唯一键 ID、无重叠、Fn、布局外统计、偏好和热度 |
 | 原生监听 | `test_raw_input.py`：64 位 ABI、消息边界、注册/注销、会话状态 |
 | 运行模式 / 生命周期 | `test_runtime.py` + `test_app.py`：目录隔离、单实例、托盘和退出失败恢复 |

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QStyle, QTabWidget, QToolTip, QVBoxLayout, QWidget,
 )
 
+from .album_view import AlbumPage
 from .backup import MIN_DAY, Backup, select_counts
 from .core import Counts, CounterModel, date_range, move_date
 from .keys import key_name
@@ -34,10 +35,11 @@ def application_icon() -> QIcon:
 class BackupDialog(QDialog):
     """Date selection and an explicit destructive-import preview; no storage I/O."""
 
-    def __init__(self, counts: Counts, backup: Backup | None = None, parent=None):
+    def __init__(self, counts: Counts, backup: Backup | None = None, parent=None, *, badge_count: int = 0):
         super().__init__(parent)
         self.counts = dict(counts)
         self.backup = backup
+        self.badge_count = badge_count
         self.today = date.today()
         self.setWindowTitle("导入数据" if backup else "导出数据")
         self.setWindowIcon(application_icon())
@@ -45,32 +47,42 @@ class BackupDialog(QDialog):
         self.setStyleSheet(STYLE)
         self.setMinimumWidth(530)
         self.resize(580, 440)
-        self.mode = "custom" if backup else "month"
-        self.available_days = sorted({day for day, _ in counts if day <= self.today.isoformat()})
-        lower = backup.start if backup else MIN_DAY
-        upper = min(backup.end, self.today) if backup else self.today
+        full_file = backup is not None and backup.achievements is not None
+        self.future_range = bool(backup and backup.end and backup.end > self.today)
+        self.mode = "month"
+        if backup:
+            self.mode = "all" if full_file and not self.future_range else "custom"
+        self.available_days = sorted({day for day, _ in counts})
+        lower = (backup.start or self.today) if backup else MIN_DAY
+        upper = min(backup.end, self.today) if backup and backup.end else self.today
         if lower > upper:
             raise ValueError("备份日期全部位于未来，当前无法导入。")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
         self.mode_buttons = {}
-        if backup is None:
+        if backup is None or full_file:
             modes = QHBoxLayout()
             group = QButtonGroup(self)
-            for key, label in (("month", "按月"), ("custom", "自定义"), ("all", "全部记录")):
+            options = (("all", "完整恢复"), ("custom", "仅导入日期范围")) if backup else (
+                ("month", "按月"), ("custom", "自定义"), ("all", "完整换机备份"))
+            for key, label in options:
                 button = PixelButton(label)
                 button.setCheckable(True)
                 button.setChecked(key == self.mode)
-                button.setEnabled(key != "all" or bool(self.available_days))
+                if key == "all":
+                    button.setEnabled(bool(backup or counts or badge_count) and not self.future_range)
+                elif full_file and key == "custom":
+                    button.setEnabled(backup.start is not None)
                 button.clicked.connect(lambda checked=False, value=key: self._set_mode(value))
                 group.addButton(button)
                 modes.addWidget(button)
                 self.mode_buttons[key] = button
             layout.addLayout(modes)
-        else:
+        if backup:
+            file_span = f"{backup.start} 至 {backup.end}" if backup.start else "无统计范围"
             label = QLabel(
-                f"文件范围：{backup.start:%Y-%m-%d} 至 {backup.end:%Y-%m-%d}\n"
+                f"{'完整换机备份' if full_file else '日期范围备份'}    文件范围：{file_span}\n"
                 f"来源版本：{backup.app_version}    导出时间：{backup.exported_at}"
             )
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -85,11 +97,12 @@ class BackupDialog(QDialog):
         form.addRow(self.month_label, self.month_edit)
         self.month_label.setVisible(backup is None)
         self.month_edit.setVisible(backup is None)
-        self.start_edit = self._date_control(backup.start if backup else self.today.replace(day=1),
+        self.start_edit = self._date_control(lower if backup else self.today.replace(day=1),
                                              lower, upper, "起始日期")
         self.end_edit = self._date_control(upper, lower, upper, "结束日期")
         form.addRow("起始日期（含）", self.start_edit)
         form.addRow("结束日期（含）", self.end_edit)
+        self.date_form = form
         layout.addLayout(form)
         self.summary_label = QLabel()
         self.summary_label.setWordWrap(True)
@@ -131,7 +144,13 @@ class BackupDialog(QDialog):
         control.setMinimumHeight(38)
         return control
 
-    def selected_range(self) -> tuple[date, date]:
+    def selected_range(self) -> tuple[date | None, date | None]:
+        if self.mode == "all":
+            if self.backup:
+                return self.backup.start, self.backup.end
+            if self.available_days:
+                return date.fromisoformat(self.available_days[0]), date.fromisoformat(self.available_days[-1])
+            return None, None
         return self.start_edit.date().toPython(), self.end_edit.date().toPython()
 
     def _set_mode(self, mode: str) -> None:
@@ -139,14 +158,16 @@ class BackupDialog(QDialog):
         self._update_range()
 
     def _update_range(self, *_args) -> None:
+        for control in (self.start_edit, self.end_edit):
+            self.date_form.setRowVisible(control, self.mode != "all")
         self.month_edit.setEnabled(self.mode == "month")
         self.start_edit.setEnabled(self.mode == "custom")
         self.end_edit.setEnabled(self.mode == "custom")
         if self.mode == "month":
             start, end = date_range("month", self.month_edit.date().toPython())
             end = min(end, self.today)
-        elif self.mode == "all":
-            start, end = map(date.fromisoformat, (self.available_days[0], self.available_days[-1]))
+        elif self.mode == "all" and self.selected_range()[0] is not None:
+            start, end = self.selected_range()
         else:
             self._update_summary()
             return
@@ -161,37 +182,56 @@ class BackupDialog(QDialog):
     def _update_summary(self, *_args) -> None:
         self.confirm.setChecked(False)
         start, end = self.selected_range()
-        valid = start <= end
+        valid = start is None or start <= end
+        span = f"{start} 至 {end}" if start else "无统计范围"
         if not valid:
             self.summary_label.setText("")
             self.warning_label.setText("起始日期不能晚于结束日期。")
         elif self.backup is not None:
             incoming = self.backup.select(start, end)
-            current = select_counts(self.counts, start, end)
+            current = select_counts(self.counts, start, end) if start else {}
+            self.confirm.setText("确认合并徽章，保留本机统计" if not start else
+                                 "确认覆盖所选日期；文件中没有的日期和按键也将清除")
             self.summary_label.setText(
-                f"覆盖范围：{start:%Y-%m-%d} 至 {end:%Y-%m-%d}\n"
+                f"覆盖范围：{span}\n"
                 f"导入记录：{self._summary(incoming)}\n"
                 f"本机记录（预览时）：{self._summary(current)}"
             )
-            self.warning_label.setText(
-                ("所选范围没有导入记录，将清空该范围的本机数据。\n" if not incoming else
-                 "所选范围将完整替换，缺失的日期和按键会被清除。\n")
-                + "范围外数据保留。覆盖前将自动备份；执行期间暂停计数。"
-            )
+            if start:
+                warning = ("所选范围将完整替换，缺失的日期和按键会被清除。" if incoming else
+                           "所选范围没有导入记录，将清空该范围的本机数据。")
+                warning += "\n范围外数据保留。覆盖前将自动备份；执行期间暂停计数。"
+            else:
+                warning = "此文件只恢复徽章，本机统计将保留。"
+            if self.backup.achievements is not None:
+                n = len(self.backup.achievements["unlocks"])
+                self.summary_label.setText(self.summary_label.text() + f"\n文件徽章：{n} 枚，本机：{self.badge_count} 枚")
+                if self.future_range:
+                    warning += "\n文件含未来日期。请核对两台设备的日期后再完整恢复。"
+            if self.mode == "all":
+                warning += "\n合并纪念册并接续进度。"
+            else:
+                warning += "\n仅恢复区间统计，保留本机徽章并更新进度。"
+            self.warning_label.setText(warning)
         else:
-            selected = select_counts(self.counts, start, end)
+            selected = self.counts if self.mode == "all" else select_counts(self.counts, start, end)
             self.summary_label.setText(
-                f"导出范围：{start:%Y-%m-%d} 至 {end:%Y-%m-%d}\n{self._summary(selected)}"
+                f"导出范围：{span}\n{self._summary(selected)}"
             )
-            self.warning_label.setText(
-                "所选范围暂无记录；此文件用于导入时会清空对应日期的数据。" if not selected else ""
-            )
+            if self.mode == "all":
+                warning = f"包含 {self.badge_count} 枚已获徽章、达成时间和当前进度。"
+                if not selected:
+                    warning += "此文件仅含纪念册，导入时保留目标设备的统计。"
+            else:
+                warning = "所选范围暂无记录；此文件用于导入时会清空对应日期的数据。" if not selected else ""
+            self.warning_label.setText(warning)
         set_state(self.warning_label, "error" if not valid or self.backup else "muted")
         self._update_submit()
 
     def _update_submit(self, *_args) -> None:
         start, end = self.selected_range()
-        self.submit_button.setEnabled(start <= end and (self.backup is None or self.confirm.isChecked()))
+        self.submit_button.setEnabled((start is None or start <= end)
+                                      and (self.backup is None or self.confirm.isChecked()))
 
     def accept(self) -> None:
         if self.submit_button.isEnabled():
@@ -479,6 +519,8 @@ class StatsWindow(QMainWindow):
         self.tabs.addTab(self.keyboard_page, "键盘热区")
         self.trends = TrendPage()
         self.tabs.addTab(self.trends, "趋势视图")
+        self.album = AlbumPage()
+        self.tabs.addTab(self.album, "成就纪念册")
         self.trends.day_activated.connect(self.open_day)
         layout.addWidget(self.tabs, 1)
 
@@ -694,6 +736,10 @@ class StatsWindow(QMainWindow):
             if self.follow_today:
                 self.go_today()
             self._update_controls()
+        if self.tabs.currentWidget() is self.album:
+            if self.isVisible():
+                self.album.set_unlocks(model.album.unlocks)
+            return
         if self.tabs.currentWidget() is self.trends:
             if not self.isVisible():
                 return

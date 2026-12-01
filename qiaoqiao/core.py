@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
+from .achievements import Album
 from .keys import PhysicalEvent
 
 Period = Literal["day", "week", "month", "all"]
@@ -97,13 +98,14 @@ class MilestoneTracker:
 
 
 class CounterModel:
-    def __init__(self, initial: Counts | None = None):
+    def __init__(self, initial: Counts | None = None, album: Album | None = None):
         self.counts: Counts = dict(initial or {})
+        self.album = album if album is not None else Album.rebuild(self.counts)
         self.pressed: set[tuple[int, str]] = set()
         self.dirty: set[tuple[str, str]] = set()
         self.revision = 0
 
-    def accept(self, event: PhysicalEvent, day: date, *, counting: bool = True) -> bool:
+    def accept(self, event: PhysicalEvent, day: date, *, counting: bool = True, minute: str | None = None) -> bool:
         identity = (event.device, event.key_id)
         if not event.is_down:
             self.pressed.discard(identity)
@@ -116,6 +118,7 @@ class CounterModel:
             return False
         key = (day.isoformat(), event.key_id)
         self.counts[key] = self.counts.get(key, 0) + 1
+        self.album.press(key[0], event.key_id, minute, self.counts)
         self.dirty.add(key)
         self.revision += 1
         return True

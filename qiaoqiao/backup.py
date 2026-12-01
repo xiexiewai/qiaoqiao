@@ -11,6 +11,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import __version__
+from .achievements import ARROWS, BADGE_IDS, DAYS_TARGET, LETTERS, RULES_VERSION, SINGLE_KEY_TARGET, TOTAL_TARGET
 from .core import Counts
 
 FORMAT = "qiaoqiao-backup"
@@ -23,14 +24,17 @@ KEY_PATTERN = re.compile(r"(?:e[01]_)?[0-7][0-9a-f]")
 
 @dataclass(frozen=True)
 class Backup:
-    start: date
-    end: date
+    start: date | None
+    end: date | None
     counts: Counts
     app_version: str
     exported_at: str
+    achievements: dict | None = None
 
-    def select(self, start: date, end: date) -> Counts:
-        if not self.start <= start <= end <= self.end:
+    def select(self, start: date | None, end: date | None) -> Counts:
+        if start is None and end is None and self.start is None and self.achievements is not None:
+            return {}
+        if self.start is None or start is None or end is None or not self.start <= start <= end <= self.end:
             raise ValueError("导入日期必须位于备份文件的范围内。")
         return select_counts(self.counts, start, end)
 
@@ -71,19 +75,86 @@ def _unique_object(pairs: list) -> dict:
     return result
 
 
+def validate_unlocks(rows: object) -> set[str]:
+    if not isinstance(rows, list):
+        raise ValueError("成就记录必须是数组。")
+    ids = set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"achievement_id", "earned_day", "earned_minute"}:
+            raise ValueError("成就记录字段无效。")
+        key, minute = row["achievement_id"], row["earned_minute"]
+        if not isinstance(key, str) or key not in BADGE_IDS or key in ids:
+            raise ValueError("成就标识无效或重复。")
+        _day(row["earned_day"])
+        if minute is not None and (not isinstance(minute, str)
+                                   or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", minute)):
+            raise ValueError("成就时间必须精确到分钟或仅保留日期。")
+        ids.add(key)
+    return ids
+
+
+def _validate_album(album: object, counts: Counts) -> None:
+    if not isinstance(album, dict) or set(album) != {"rules_version", "unlocks", "progress"}:
+        raise ValueError("完整换机备份缺少成就数据。")
+    if type(album["rules_version"]) is not int or album["rules_version"] != RULES_VERSION:
+        raise ValueError("不支持此成就规则版本，请使用兼容版本的敲敲。")
+    ids = validate_unlocks(album["unlocks"])
+    progress = album["progress"]
+    if not isinstance(progress, dict) or set(progress) != {
+        "total", "key_totals", "active_days", "letters", "arrow_day", "arrows",
+    }:
+        raise ValueError("成就进度字段无效。")
+    arrow_day = _day(progress["arrow_day"]).isoformat()
+    # Cross-check aggregate evidence without replaying presses or reconstructing award dates.
+    totals, days, daily_arrows = {}, set(), {}
+    for (day, key), value in counts.items():
+        if value:
+            totals[key] = totals.get(key, 0) + value
+            days.add(day)
+            if key in ARROWS:
+                daily_arrows.setdefault(day, set()).add(key)
+    total = sum(totals.values())
+    letters = LETTERS.intersection(totals)
+    declared = progress["key_totals"]
+    if (type(progress["total"]) is not int or progress["total"] != total
+            or not isinstance(declared, dict) or any(type(n) is not int for n in declared.values())
+            or declared != totals):
+        raise ValueError("成就累计进度与统计记录不一致。")
+    for name, expected in (("active_days", days), ("letters", letters),
+                           ("arrows", daily_arrows.get(arrow_day, set()))):
+        values = progress[name]
+        if (not isinstance(values, list) or len(values) != len(expected)
+                or any(not isinstance(v, str) for v in values) or set(values) != expected):
+            raise ValueError("成就集合进度与统计记录不一致。")
+    required = {"first_press": total > 0, "echoes": total >= TOTAL_TARGET, "thirty_days": len(days) >= DAYS_TARGET,
+                "alphabet": letters == LETTERS, "old_friend": max(totals.values(), default=0) >= SINGLE_KEY_TARGET,
+                "four_letters": any(keys == ARROWS for keys in daily_arrows.values())}
+    if any(reached and key not in ids for key, reached in required.items()):
+        raise ValueError("备份缺少统计已达成的徽章。")
+    if not counts and not ids:
+        raise ValueError("完整备份没有可恢复的统计或徽章。")
+
+
 def _parse(payload: object) -> Backup:
     if not isinstance(payload, dict) or payload.get("format") != FORMAT:
         raise ValueError("这不是敲敲备份文件。")
-    if type(payload.get("format_version")) is not int or payload["format_version"] != FORMAT_VERSION:
+    fmt = payload.get("format_version")
+    if type(fmt) is not int or fmt not in (1, 2):
         raise ValueError("不支持此备份格式版本，请使用兼容版本的敲敲。")
     required = {"format", "format_version", "app_version", "exported_at", "date_range", "daily_counts", "checksum"}
+    if fmt == 2:
+        required.update(("kind", "achievements"))
+        if payload.get("kind") != "full":
+            raise ValueError("无法识别完整备份类型。")
     if set(payload) != required:
         raise ValueError("备份字段不完整或包含当前格式不支持的字段。")
     span = payload["date_range"]
-    if not isinstance(span, dict) or set(span) != {"start", "end"}:
+    start = end = None
+    if isinstance(span, dict) and set(span) == {"start", "end"}:
+        start, end = _day(span["start"]), _day(span["end"])
+    elif fmt != 2 or span is not None:
         raise ValueError("备份必须明确声明起止日期。")
-    start, end = _day(span["start"]), _day(span["end"])
-    if start > end:
+    if start is not None and start > end:
         raise ValueError("备份起始日期不能晚于结束日期。")
     version, stamp = payload["app_version"], payload["exported_at"]
     if not isinstance(version, str) or not version or len(version) > 64:
@@ -104,7 +175,7 @@ def _parse(payload: object) -> Backup:
             raise ValueError("备份中的统计记录格式无效。")
         day = _day(row["day"])
         key_id, count = row["key_id"], row["count"]
-        if not start <= day <= end:
+        if start is None or not start <= day <= end:
             raise ValueError("备份记录超出了声明的日期范围。")
         # Accept physical scan IDs outside the displayed layouts as well.
         if not isinstance(key_id, str) or KEY_PATTERN.fullmatch(key_id) is None:
@@ -124,7 +195,12 @@ def _parse(payload: object) -> Backup:
     content = {key: value for key, value in payload.items() if key != "checksum"}
     if not hmac.compare_digest(checksum["value"], _checksum(content)):
         raise ValueError("备份校验失败，文件可能已损坏或被修改。")
-    return Backup(start, end, counts, version, stamp)
+    album = payload.get("achievements")
+    if fmt == 2:
+        if (start, end) != _extent(counts):
+            raise ValueError("完整备份的日期范围必须与记录首尾一致。")
+        _validate_album(album, counts)
+    return Backup(start, end, counts, version, stamp, album)
 
 
 def read_backup(path: Path) -> Backup:
@@ -139,24 +215,37 @@ def read_backup(path: Path) -> Backup:
         raise ValueError("无法读取备份，请选择有效的 UTF-8 JSON 文件。") from error
 
 
-def write_backup(path: Path, counts: Counts, start: date, end: date) -> Path:
+def _extent(counts: Counts) -> tuple[date | None, date | None]:
+    if not counts:
+        return None, None
+    return date.fromisoformat(min(counts)[0]), date.fromisoformat(max(counts)[0])
+
+
+def write_backup(path: Path, counts: Counts, start: date | None, end: date | None,
+                 achievements: dict | None = None) -> Path:
     """Called in the persistence worker with a detached in-memory snapshot."""
+    if achievements is not None:
+        start, end = _extent(counts)
+    else:
+        counts = select_counts(counts, start, end)
     payload = {
         "format": FORMAT,
-        "format_version": FORMAT_VERSION,
+        "format_version": 2 if achievements is not None else FORMAT_VERSION,
         "app_version": __version__,
         "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "date_range": {"start": start.isoformat(), "end": end.isoformat()},
+        "date_range": {"start": start.isoformat(), "end": end.isoformat()} if start else None,
         "daily_counts": [
             {"day": day, "key_id": key, "count": count}
-            for (day, key), count in sorted(select_counts(counts, start, end).items())
+            for (day, key), count in sorted(counts.items())
         ],
     }
+    if achievements is not None:
+        payload.update(kind="full", achievements=achievements)
     payload["checksum"] = {"algorithm": "sha256", "value": _checksum(payload)}
     _parse(payload)
     raw = (json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
     if len(raw) > MAX_FILE_BYTES:
-        raise ValueError("备份文件超过 64 MiB，请按更小日期范围导出。")
+        raise ValueError("备份文件超过 64 MiB，请按更小日期范围导出。范围备份仅含统计。")
     path = Path(path)
     temporary = None
     try:
