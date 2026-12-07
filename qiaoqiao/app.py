@@ -15,6 +15,7 @@ from PySide6.QtGui import QAction, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageBox, QStyle, QSystemTrayIcon
 
+from .achievements import BADGES, Badge
 from .backup import Backup, read_backup, write_backup
 from .core import MILESTONE_INTERVAL, MilestoneTracker
 from .pet import PetWindow
@@ -58,6 +59,12 @@ MILESTONE_MESSAGES = (
         "这份投入值得隆重庆祝！给自己掌声，也记得放松双手！",
     )),
 )
+
+
+def achievement_message(badges: tuple[Badge, ...]) -> tuple[str, str]:
+    if len(badges) == 1:
+        return f"获得成就 · {badges[0].name}", badges[0].description
+    return f"获得 {len(badges)} 枚新成就", "、".join(badge.name for badge in badges)
 
 
 def milestone_message(threshold: int) -> tuple[str, str]:
@@ -138,7 +145,18 @@ class Controller(QObject):
             self._saved_milestone_threshold if self._saved_milestone_day == today else 0,
         )
         self._notification_not_before = 0.0
+        self._pending_award_messages: list[tuple[Badge, ...]] = []
+        self._milestone_checkpoint_due = False
         self.window = StatsWindow(self.settings)
+        saved_ids = self.settings.value("achievements/unread_ids", [], type=list)
+        self._unread_ids = {b.id for b in BADGES if b.id in saved_ids and b.id in self.model.album.unlocks}
+        # Older preferences can restore the dot, but cannot identify the stamps.
+        self._legacy_unread = (not self.settings.contains("achievements/unread_ids")
+                               and bool(self.model.album.unlocks)
+                               and self.settings.value("achievements/unread", False, type=bool))
+        self._notice_dirty = False
+        self._render_album_notice()
+        self.window.album_viewed.connect(self._acknowledge_awards)
         self.window.setWindowTitle(f"{self.runtime.title} - 键盘统计")
         self.window.view_changed.connect(self.refresh)
         self.window.hidden_to_tray.connect(self._hidden)
@@ -173,12 +191,17 @@ class Controller(QObject):
         self.milestone_action.setCheckable(True)
         self.milestone_action.setChecked(enabled)
         self.milestone_action.toggled.connect(self._set_milestone_enabled)
+        self.achievement_action = QAction("成就提醒", self)
+        self.achievement_action.setCheckable(True)
+        self.achievement_action.setChecked(str(self.settings.value("achievements/enabled", True)).lower() != "false")
+        self.achievement_action.toggled.connect(self._set_achievement_enabled)
         self.exit_action = QAction("退出程序", self)
         self.exit_action.triggered.connect(lambda: self.request_exit())
         self.menu.addAction(self.open_action)
         self.menu.addAction(self.pet_action)
         self.menu.addAction(self.topmost_action)
         self.menu.addAction(self.milestone_action)
+        self.menu.addAction(self.achievement_action)
         self.tray_data_menu = self.menu.addMenu("数据管理")
         self.tray_data_menu.addActions([self.export_action, self.import_action])
         self.menu.addSeparator()
@@ -260,6 +283,8 @@ class Controller(QObject):
         # Rebase before accepting the first event of a new day, so it is neither
         # swallowed into the baseline nor counted twice. No settings I/O here.
         self._sync_milestone_day(day)
+        unlocks = self.model.album.unlocks
+        before = len(unlocks)
         if self.model.accept(event, day, minute=now.strftime("%H:%M")):
             previous_threshold = self.milestones.pending
             self.milestones.record_press()
@@ -270,6 +295,15 @@ class Controller(QObject):
             threshold = self.milestones.pending
             if threshold is not None and threshold != previous_threshold:
                 self.pet.celebrate(threshold)
+            if len(unlocks) > before and self.achievement_action.isChecked():
+                # A live press only appends awards. Inspect the new entries only on a grant.
+                new_ids = tuple(unlocks)[before:]
+                self._pending_award_messages.append(tuple(badge for badge in BADGES if badge.id in new_ids))
+                self._unread_ids.update(new_ids)
+                self._notice_dirty = True
+                if threshold is not None and threshold != previous_threshold:
+                    self.milestones.take_pending()
+                    self._milestone_checkpoint_due = True
 
     def _input_error(self, message):
         LOGGER.error("Keyboard listener: %s", message)
@@ -291,7 +325,15 @@ class Controller(QObject):
                     QSystemTrayIcon.MessageIcon.Warning,
                 )
                 self._notification_not_before = monotonic() + 5
-        self._notify_milestone()
+        self._sync_album_notice()
+        if self._milestone_checkpoint_due:
+            self._save_milestone_preferences()
+            self._milestone_checkpoint_due = False
+        if self._notifications_ready():
+            if self._pending_award_messages:
+                self._show_tray_notice(*achievement_message(self._pending_award_messages.pop(0)))
+            elif self.milestones.pending is not None:
+                self._notify_milestone()
         self._sync_pet_visibility()
         if self.window.isVisible():
             self.refresh()
@@ -340,13 +382,45 @@ class Controller(QObject):
             self.milestone_action.setText(MILESTONE_ACTION_TEXT)
             self.milestone_action.setToolTip("")
 
-    def _notify_milestone(self) -> None:
+    def _set_achievement_enabled(self, enabled: bool) -> None:
+        if not enabled:
+            self._pending_award_messages.clear()
+        self.settings.setValue("achievements/enabled", enabled)
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            self.achievement_action.setText("成就提醒（偏好保存失败）")
+        else:
+            self.achievement_action.setText("成就提醒")
+
+    def _render_album_notice(self) -> None:
+        badges = tuple(b for b in BADGES if b.id in self._unread_ids)
+        self.window.set_album_unread(bool(badges) or self._legacy_unread)
+        if badges:
+            self.window.show_achievement_notice(badges, *achievement_message(badges))
+        else:
+            self.window.notice.hide()
+
+    def _sync_album_notice(self) -> None:
+        if self._notice_dirty:
+            self._render_album_notice()
+            self.settings.setValue("achievements/unread_ids", sorted(self._unread_ids))
+            self.settings.remove("achievements/unread")
+            self._notice_dirty = False
+
+    def _acknowledge_awards(self) -> None:
+        if self._unread_ids or self._legacy_unread:
+            self._unread_ids.clear()
+            self._legacy_unread = False
+            self._notice_dirty = True
+            self._sync_album_notice()
+
+    def _notifications_ready(self) -> bool:
         listener = self.listener
-        if (self.milestones.pending is None or not self.milestones.enabled
-                or listener is None or not listener.active or listener.locked or listener.suspended
-                or listener.last_error or self.persistence.error or self._dialogs or self._data_flow
-                or monotonic() < self._notification_not_before):
-            return
+        return (listener is not None and listener.active and not listener.locked and not listener.suspended
+                and not listener.last_error and not self.persistence.error and not self._dialogs
+                and not self._data_flow and monotonic() >= self._notification_not_before)
+
+    def _notify_milestone(self) -> None:
         threshold = self.milestones.take_pending()
         if threshold is None:
             return
@@ -354,17 +428,19 @@ class Controller(QObject):
         # Persist before sending: Windows can suppress a banner without reporting
         # delivery, and repeatedly retrying it would only create notification spam.
         self._save_milestone_preferences()
+        self._show_tray_notice(*milestone_message(threshold))
+
+    def _show_tray_notice(self, title: str, message: str) -> None:
         if not QSystemTrayIcon.supportsMessages():
             LOGGER.warning("System tray notifications are unavailable")
             return
-        title, message = milestone_message(threshold)
         try:
             self.tray.showMessage(
                 f"{self.runtime.name} · {title}", message,
                 QSystemTrayIcon.MessageIcon.Information, 5000,
             )
         except RuntimeError:
-            LOGGER.exception("Milestone notification failed")
+            LOGGER.exception("Tray notification failed")
         self._notification_not_before = monotonic() + 5
 
     def refresh(self):
@@ -621,6 +697,7 @@ class Controller(QObject):
         self.timer.stop()
         try:
             self.listener.stop()
+            self._sync_album_notice()
             self._poll_transfer(wait=True, notify=False)
             saved = self.persistence.flush()
         except Exception as error:

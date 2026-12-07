@@ -60,8 +60,8 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 | `qiaoqiao/keys.py` | 扫描码归一化、物理键标识、标准 104 键基础数据 |
 | `qiaoqiao/layouts.py` | 显示布局预设及几何位置，复用已有物理键标识 |
 | `qiaoqiao/core.py` | 纯计数、长按去重、设备按住状态、日期与趋势聚合、里程碑阈值状态 |
-| `qiaoqiao/achievements.py` | 六项成就定义、历史补发、实时授予、永久记录合并和聚合进度快照 |
-| `qiaoqiao/album_view.py` | 三列两行的邮票纪念册和只读详情，资源位于 `assets/achievements/` |
+| `qiaoqiao/achievements.py` | 十二项成就定义、历史补发、实时授予、永久记录合并和聚合进度快照 |
+| `qiaoqiao/album_view.py` | 每页三列两行的邮票纪念册和只读详情，资源位于 `assets/achievements/` |
 | `qiaoqiao/storage.py` | 数据库结构、事务、批量保存和失败恢复 |
 | `qiaoqiao/backup.py` | 备份格式、范围筛选、严格校验和原子文件写入，不依赖 Qt |
 | `qiaoqiao/raw_input.py` | Windows 原生消息、输入解析、设备和会话事件 |
@@ -170,6 +170,7 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 - 不硬编码本机用户名、个人安装目录或 `D:\qiaoqiao`；路径从项目位置或运行配置解析。
 - 数据库 v2 将 `daily_counts(day, key_id, count)`、`achievement_unlocks` 和 `achievement_progress` 在同一事务保存。升级 v1 时从每日统计补发徽章，分钟留空。
 - 成就使用与计数相同的有效按下及本地时钟，独立于千次提醒。每枚仅保留首次达成日期或分钟；方向键按自然日及独立物理方向键判定。
+- 成就提醒仅由实时授予触发。前后台均发送 Windows 通知，同一次敲击的徽章合并通知，同步达到里程碑时优先发送成就通知。主窗口右上角合并展示未读邮票，点击邮票或进入纪念册后清除。开关和未读徽章 ID 保存在本机偏好中，托盘恢复或重启后保留邮票。
 - 不记录输入文字、按键顺序、逐次按键时间或应用名称；设备句柄和按住状态只保留在内存。
 - 日志仅用于错误诊断，不能输出逐键事件或原始输入包。
 - 保存使用绝对累计值的事务 UPSERT，不改成可能重复累加的增量重试。

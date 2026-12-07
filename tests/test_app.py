@@ -634,6 +634,192 @@ class MilestoneAppTests(unittest.TestCase):
             controller.listener.on_key(PhysicalEvent(device, key, True))
             controller.listener.on_key(PhysicalEvent(device, key, False))
 
+    def test_foreground_stamp_preserves_focus_and_opens_current_detail(self):
+        controller = self.make_controller()
+        window = controller.window
+        window.previous.setFocus()
+        focus = window.focusWidget()
+        self.tap(controller)
+        controller.tick()
+        self.notifications.assert_called_once()
+        self.assertIn("获得成就 · 初次见面", self.notifications.call_args.args[0])
+        self.assertTrue(window.notice.isVisible())
+        self.assertEqual(window.notice.title.text(), "获得成就 · 初次见面")
+        self.assertEqual(window.notice.message.text(), "你好呀！很高兴认识你~")
+        self.assertIs(window.focusWidget(), focus)
+        self.assertIs(window.tabs.currentWidget(), window.keyboard_page)
+        self.assertTrue(window.album_mark.text())
+        QTest.mouseClick(window.notice, Qt.MouseButton.LeftButton)
+        self.assertIs(window.tabs.currentWidget(), window.album)
+        self.assertFalse(window.album_mark.text())
+        self.assertFalse(window.notice.isVisible())
+        self.assertEqual(window.album.detail.time.text(), controller.model.album.unlocks["first_press"].display())
+        window.album.detail.reject()
+
+    def test_background_message_click_restores_window_with_unread_stamp(self):
+        controller = self.make_controller()
+        window = controller.window
+        window.close()
+        down = PhysicalEvent(1, "1e", True)
+        controller._key(down)
+        controller._key(down)
+        self.notifications.assert_not_called()
+        controller.tick()
+        self.monotonic.return_value += 10
+        controller.tick()
+        self.notifications.assert_called_once()
+        self.assertIn("获得成就 · 初次见面", self.notifications.call_args.args[0])
+        self.assertFalse(window.isVisible())
+        controller.tray.messageClicked.emit()
+        self.assertTrue(window.notice.isVisible())
+        self.assertIs(window.tabs.currentWidget(), window.keyboard_page)
+        self.assertTrue(window.album_mark.text())
+
+    def test_second_sheet_notice_reveals_stamp_before_detail(self):
+        self.database.save({(self.today.isoformat(), "1c"): 4999})
+        controller = self.make_controller()
+        self.tap(controller, key="e0_1c")
+        controller.tick()
+        self.notifications.assert_called_once()
+        window = controller.window
+        QTest.mouseClick(window.notice, Qt.MouseButton.LeftButton)
+        self.assertEqual(window.album.pages.currentIndex(), 1)
+        button = window.album.detail.button
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.badge.id, "new_line")
+        window.album.detail.reject()
+        APPLICATION.processEvents()
+        self.assertIs(window.focusWidget(), button)
+
+    def test_same_press_groups_awards_and_consumes_only_the_coincident_milestone(self):
+        day = self.today.isoformat()
+        counts = {(day, f"{i:02x}"): 9000 for i in range(1, 11)}
+        counts[(day, "1e")] = 9999
+        self.database.save(counts)
+        controller = self.make_controller()
+        window = controller.window
+        self.tap(controller)
+        controller.tick()
+        self.assertEqual(window.notice.title.text(), "获得 2 枚新成就")
+        self.assertEqual(window.notice.message.text(), "十万次回响、老搭档")
+        self.assertEqual(self.notifications.call_args.args[1], "十万次回响、老搭档")
+        QTest.mouseClick(window.notice, Qt.MouseButton.LeftButton)
+        self.assertIs(window.tabs.currentWidget(), window.album)
+        self.assertIsNone(window.album.detail)
+        self.assertFalse(window.notice.isVisible())
+        self.monotonic.return_value += 10
+        controller.tick()
+        self.notifications.assert_called_once()
+        self.assertEqual(controller.settings.value("milestones/last_threshold", type=int), 100000)
+        self.tap(controller, count=1000)
+        controller.tick()
+        self.assertIn("101,000", self.notifications.call_args.args[1])
+
+    def test_system_suppression_leaves_unread_across_restart_without_replay(self):
+        controller = self.make_controller()
+        controller.window.hide()
+        self.supports_messages.return_value = False
+        self.tap(controller)
+        with self.assertLogs("qiaoqiao", level="WARNING"):
+            controller.tick()
+        self.assertTrue(controller.window.album_mark.text())
+        self.assertTrue(controller.persistence.flush())
+        controller.dispose()
+        restored = self.make_controller()
+        self.supports_messages.return_value = True
+        self.tap(restored)
+        restored.tick()
+        self.assertTrue(restored.window.album_mark.text())
+        self.assertTrue(restored.window.notice.isVisible())
+        self.assertEqual(restored.window.notice.title.text(), "获得成就 · 初次见面")
+        self.notifications.assert_not_called()
+        restored.window.tabs.setCurrentWidget(restored.window.album)
+        self.assertFalse(restored.window.notice.isVisible())
+        self.assertFalse(restored.window.album_mark.text())
+        restored.dispose()
+        read = self.make_controller()
+        self.assertFalse(read.window.notice.isVisible())
+        self.assertFalse(read.window.album_mark.text())
+
+    def test_muting_awards_records_badge_and_keeps_milestones_independent(self):
+        controller = self.make_controller(9999)
+        controller.achievement_action.trigger()
+        self.tap(controller)
+        controller.tick()
+        self.notifications.assert_called_once()
+        self.assertIn("万次里程碑", self.notifications.call_args.args[0])
+        self.assertIn("old_friend", controller.model.album.unlocks)
+        self.assertFalse(controller.window.album_mark.text())
+        self.assertTrue(controller.persistence.flush())
+        controller.dispose()
+        restored = self.make_controller()
+        self.assertFalse(restored.achievement_action.isChecked())
+        self.assertTrue(restored.milestone_action.isChecked())
+        restored.achievement_action.trigger()
+        restored.tick()
+        self.assertFalse(restored.window.notice.isVisible())
+        self.notifications.assert_called_once()
+
+    def test_stamp_survives_timeout_hiding_and_muting_until_album_entry(self):
+        controller = self.make_controller()
+        window = controller.window
+        self.tap(controller)
+        controller.tick()
+        QTest.qWait(5200)
+        self.assertTrue(window.notice.isVisible())
+        window.close()
+        controller.restore_window()
+        controller.achievement_action.setChecked(False)
+        self.assertTrue(window.notice.isVisible())
+        window.tabs.setCurrentWidget(window.trends)
+        self.assertTrue(window.notice.isVisible())
+        window.tabs.setCurrentWidget(window.album)
+        self.assertFalse(window.notice.isVisible())
+        self.assertFalse(window.album_mark.text())
+
+    def test_unread_stamps_accumulate_while_system_messages_wait(self):
+        controller = self.make_controller()
+        window = controller.window
+        self.tap(controller)
+        controller.tick()
+        for arrow in ("e0_48", "e0_50", "e0_4b", "e0_4d"):
+            self.tap(controller, key=arrow)
+        controller.tick()
+        self.notifications.assert_called_once()
+        self.assertEqual(window.notice.message.text(), "初次见面、四方来信")
+        window.tabs.setCurrentWidget(window.album)
+        self.monotonic.return_value += 10
+        controller.tick()
+        self.assertEqual(self.notifications.call_count, 2)
+        self.assertIn("四方来信", self.notifications.call_args.args[0])
+        self.assertFalse(window.notice.isVisible())
+
+    def test_unread_on_open_album_survives_refresh_until_tab_is_clicked_again(self):
+        controller = self.make_controller()
+        window = controller.window
+        window.tabs.setCurrentWidget(window.album)
+        window.close()
+        self.tap(controller)
+        controller.tick()
+        controller.tray.messageClicked.emit()
+        controller.tick()
+        self.assertTrue(window.notice.isVisible())
+        bar = window.tabs.tabBar()
+        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(window.tabs.currentIndex()).center())
+        self.assertFalse(window.notice.isVisible())
+        self.assertFalse(window.album_mark.text())
+
+    def test_old_unread_preference_restores_only_dot_until_album_entry(self):
+        self.settings.setValue("achievements/unread", True)
+        self.settings.sync()
+        controller = self.make_controller(123)
+        self.assertTrue(controller.window.album_mark.text())
+        self.assertFalse(controller.window.notice.isVisible())
+        controller.window.tabs.setCurrentWidget(controller.window.album)
+        self.assertFalse(controller.window.album_mark.text())
+        self.assertFalse(controller.settings.contains("achievements/unread"))
+        self.notifications.assert_not_called()
+
     def test_hidden_threshold_waits_for_tick_without_callback_io_or_history_scan(self):
         controller = self.make_controller(999)
         controller.window.close()

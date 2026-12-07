@@ -8,11 +8,12 @@ from time import monotonic
 from PySide6.QtCore import QDate, QEvent, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QActionGroup, QColor, QFont, QFontMetricsF, QIcon, QPainter
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu,
-    QScrollArea, QSizePolicy, QStyle, QTabWidget, QToolTip, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QMainWindow,
+    QMenu, QScrollArea, QSizePolicy, QStyle, QTabBar, QTabWidget, QToolTip, QVBoxLayout, QWidget,
 )
 
-from .album_view import AlbumPage
+from .achievements import Badge
+from .album_view import AchievementNotice, AlbumPage
 from .backup import MIN_DAY, Backup, select_counts
 from .core import Counts, CounterModel, date_range, move_date
 from .keys import key_name
@@ -448,6 +449,7 @@ class KeyboardWidget(QWidget):
 class StatsWindow(QMainWindow):
     view_changed = Signal()
     hidden_to_tray = Signal()
+    album_viewed = Signal()
 
     def __init__(self, settings: QSettings | None = None):
         super().__init__()
@@ -496,6 +498,9 @@ class StatsWindow(QMainWindow):
         brand_titles.addWidget(subtitle)
         header.addLayout(brand_titles)
         header.addStretch()
+        self.notice = AchievementNotice()
+        self.notice.clicked.connect(self._open_notice)
+        header.addStrut(self.notice.height())
         self.data_button = PixelToolButton()
         self.data_button.setText("数据管理")
         self.data_button.setAccessibleName("数据管理")
@@ -508,6 +513,7 @@ class StatsWindow(QMainWindow):
         self.status_label = QLabel("正在启动")
         self.status_label.setObjectName("status")
         header.addWidget(self.status_label)
+        header.addWidget(self.notice)
         layout.addLayout(header)
 
         self.tabs = QTabWidget()
@@ -520,7 +526,12 @@ class StatsWindow(QMainWindow):
         self.trends = TrendPage()
         self.tabs.addTab(self.trends, "趋势视图")
         self.album = AlbumPage()
-        self.tabs.addTab(self.album, "成就纪念册")
+        album_index = self.tabs.addTab(self.album, "成就纪念册")
+        self.album_mark = QLabel()
+        self.album_mark.setObjectName("albumUnread")
+        self.album_mark.setFixedWidth(12)
+        self.album_mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.tabs.tabBar().setTabButton(album_index, QTabBar.ButtonPosition.RightSide, self.album_mark)
         self.trends.day_activated.connect(self.open_day)
         layout.addWidget(self.tabs, 1)
 
@@ -649,6 +660,7 @@ class StatsWindow(QMainWindow):
         footer.addWidget(self.save_label)
         layout.addLayout(footer)
         self.tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.tabBarClicked.connect(self._album_tab_clicked)
         self._update_controls()
 
     def _tab_changed(self, index: int) -> None:
@@ -656,6 +668,35 @@ class StatsWindow(QMainWindow):
         self._trend_force_refresh = True
         QToolTip.hideText()
         self.view_changed.emit()
+        if self.isVisible() and self.tabs.widget(index) is self.album:
+            self.album_viewed.emit()
+
+    def _album_tab_clicked(self, index: int) -> None:
+        # A badge may arrive while the album is already the selected page.
+        if self.tabs.currentIndex() == index and self.tabs.widget(index) is self.album:
+            self.album_viewed.emit()
+
+    def set_album_unread(self, unread: bool) -> None:
+        self.album_mark.setText("●" if unread else "")
+        hint = "成就纪念册有新徽章" if unread else ""
+        self.album_mark.setAccessibleName(hint)
+        self.tabs.setTabToolTip(self.tabs.indexOf(self.album), hint)
+
+    def show_achievement_notice(self, badges: tuple[Badge, ...], title: str, message: str) -> None:
+        stamp = next(button for button in self.album.buttons if button.badge == badges[0])
+        self.notice.present(badges, stamp.images[True], title, message)
+
+    def _open_notice(self) -> None:
+        badges = self.notice.badges
+        if self.tabs.currentWidget() is self.album:
+            self.album_viewed.emit()
+        else:
+            self.tabs.setCurrentWidget(self.album)
+        if badges:
+            button = self.album.show_badge(badges[0])
+            if len(badges) == 1:
+                self.view_changed.emit()
+                self.album.open_detail(button)
 
     def open_day(self, day: date) -> None:
         if day > date.today():

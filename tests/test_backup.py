@@ -157,6 +157,9 @@ class BackupTests(unittest.TestCase):
             lambda a: a["progress"]["letters"].append([]),
             lambda a: a["progress"].update(arrows=["e0_50"]),
             lambda a: a["progress"]["key_totals"].update({"1e": False}),
+            lambda a: a["progress"]["calendar"].update(weekdays=[0] * 7),
+            lambda a: a["progress"]["calendar"].update(month_pairs=True),
+            lambda a: a["progress"]["calendar"].update(seasons=[]),
         ):
             payload = deepcopy(original)
             corrupt(payload["achievements"])

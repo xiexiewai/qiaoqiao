@@ -31,6 +31,10 @@ QLabel#muted {{ color: {MUTED}; }}
 QLabel#range {{ font-size: 14pt; font-weight: 600; }}
 QLabel#badgeName {{ font-size: 19pt; font-weight: 600; }}
 QLabel#badgeDescription {{ font-size: 13pt; color: #DFCDD9; }}
+QPushButton#achievementNotice {{ background: #30283E; border: 1px solid {PINK}; padding: 0; }}
+QPushButton#achievementNotice:hover {{ border-color: {MINT}; }}
+QLabel#noticeTitle {{ color: {MINT}; font-weight: 600; font-size: 11pt; }}
+QLabel#albumUnread {{ color: {MINT}; font-size: 9pt; }}
 QDialog#badgeDetail {{ background: #282332; border: 1px solid #796780; }}
 QFrame#albumShade {{ background: rgba(10, 8, 16, 190); }}
 QLabel#stampArt {{ background: #211D2B; }}

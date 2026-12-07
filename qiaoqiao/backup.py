@@ -11,7 +11,10 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import __version__
-from .achievements import ARROWS, BADGE_IDS, DAYS_TARGET, LETTERS, RULES_VERSION, SINGLE_KEY_TARGET, TOTAL_TARGET
+from .achievements import (
+    ARROWS, BADGE_IDS, DAYS_TARGET, LEGACY_BADGE_IDS, LETTERS, RULES_VERSION, SINGLE_KEY_TARGET, TOTAL_TARGET,
+    Album, CalendarProgress, Earned, keyboard_awards,
+)
 from .core import Counts
 
 FORMAT = "qiaoqiao-backup"
@@ -96,21 +99,29 @@ def validate_unlocks(rows: object) -> set[str]:
 def _validate_album(album: object, counts: Counts) -> None:
     if not isinstance(album, dict) or set(album) != {"rules_version", "unlocks", "progress"}:
         raise ValueError("完整换机备份缺少成就数据。")
-    if type(album["rules_version"]) is not int or album["rules_version"] != RULES_VERSION:
+    version = album["rules_version"]
+    if type(version) is not int or version not in (1, RULES_VERSION):
         raise ValueError("不支持此成就规则版本，请使用兼容版本的敲敲。")
     ids = validate_unlocks(album["unlocks"])
+    if version == 1 and not ids <= LEGACY_BADGE_IDS:
+        raise ValueError("成就标识与规则版本不一致。")
     progress = album["progress"]
-    if not isinstance(progress, dict) or set(progress) != {
-        "total", "key_totals", "active_days", "letters", "arrow_day", "arrows",
-    }:
+    fields = {"total", "key_totals", "active_days", "letters", "arrow_day", "arrows"}
+    if version == RULES_VERSION:
+        fields.add("calendar")
+    if not isinstance(progress, dict) or set(progress) != fields:
         raise ValueError("成就进度字段无效。")
     arrow_day = _day(progress["arrow_day"]).isoformat()
     # Cross-check aggregate evidence without replaying presses or reconstructing award dates.
     totals, days, daily_arrows = {}, set(), {}
+    calendar = CalendarProgress()
     for (day, key), value in counts.items():
         if value:
             totals[key] = totals.get(key, 0) + value
-            days.add(day)
+            if day not in days:
+                if version == RULES_VERSION:
+                    calendar.add(date.fromisoformat(day), days)
+                days.add(day)
             if key in ARROWS:
                 daily_arrows.setdefault(day, set()).add(key)
     total = sum(totals.values())
@@ -129,6 +140,12 @@ def _validate_album(album: object, counts: Counts) -> None:
     required = {"first_press": total > 0, "echoes": total >= TOTAL_TARGET, "thirty_days": len(days) >= DAYS_TARGET,
                 "alphabet": letters == LETTERS, "old_friend": max(totals.values(), default=0) >= SINGLE_KEY_TARGET,
                 "four_letters": any(keys == ARROWS for keys in daily_arrows.values())}
+    if version == RULES_VERSION:
+        # JSON distinguishes booleans from integers, unlike Python container equality.
+        if _canonical(progress["calendar"]) != _canonical(calendar.snapshot()):
+            raise ValueError("日历成就进度与统计记录不一致。")
+        required.update(dict.fromkeys(keyboard_awards(totals), True))
+        required.update(dict.fromkeys(calendar.awards(), True))
     if any(reached and key not in ids for key, reached in required.items()):
         raise ValueError("备份缺少统计已达成的徽章。")
     if not counts and not ids:
@@ -200,6 +217,11 @@ def _parse(payload: object) -> Backup:
         if (start, end) != _extent(counts):
             raise ValueError("完整备份的日期范围必须与记录首尾一致。")
         _validate_album(album, counts)
+        if album["rules_version"] == 1:
+            upgraded = Album.rebuild(counts)
+            upgraded.merge({r["achievement_id"]: Earned(r["earned_day"], r["earned_minute"])
+                            for r in album["unlocks"]})
+            album = upgraded.snapshot()
     return Backup(start, end, counts, version, stamp, album)
 
 
