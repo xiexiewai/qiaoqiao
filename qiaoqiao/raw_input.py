@@ -71,6 +71,8 @@ class RawInputListener(QAbstractNativeEventFilter):
         self.active = False
         self.locked = False
         self.suspended = False
+        self.alt_pressed: set[int] = set()
+        self.tab_pressed: set[int] = set()
         self.last_error: str | None = None
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.user32.RegisterRawInputDevices.argtypes = [
@@ -110,6 +112,7 @@ class RawInputListener(QAbstractNativeEventFilter):
         if not self.user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device)):
             raise ctypes.WinError(ctypes.get_last_error())
         self.active = False
+        self._reset_pressed()
         self.on_reset()
 
     def close(self):
@@ -133,6 +136,28 @@ class RawInputListener(QAbstractNativeEventFilter):
             raise ctypes.WinError(ctypes.get_last_error())
         return parse_keyboard(buffer.raw[:copied])
 
+    def _reset_pressed(self):
+        self.alt_pressed.clear()
+        self.tab_pressed.clear()
+
+    def _dispatch_key(self, event: PhysicalEvent):
+        if event.key_id in ("38", "e0_38"):
+            if event.is_down:
+                self.alt_pressed.add(event.device)
+            else:
+                self.alt_pressed.discard(event.device)
+        elif event.key_id == "0f":
+            if event.is_down:
+                self.tab_pressed.add(event.device)
+            else:
+                # Windows may consume Alt+Tab's make event while still sending
+                # its break event through Raw Input. Reconstruct that tap only
+                # when Alt is down on this device and no Tab make was observed.
+                if event.device in self.alt_pressed and event.device not in self.tab_pressed:
+                    self.on_key(PhysicalEvent(event.device, "0f", True))
+                self.tab_pressed.discard(event.device)
+        self.on_key(event)
+
     def nativeEventFilter(self, event_type, message):
         if bytes(event_type) not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
             return False, 0
@@ -143,15 +168,19 @@ class RawInputListener(QAbstractNativeEventFilter):
             if msg.message == WM_INPUT and self.active and not self.locked and not self.suspended:
                 event = self._read(msg.lParam)
                 if event is not None:
-                    self.on_key(event)
+                    self._dispatch_key(event)
                 self.last_error = None
             elif msg.message == WM_INPUT_DEVICE_CHANGE and msg.wParam == 2:
+                self.alt_pressed.discard(int(msg.lParam))
+                self.tab_pressed.discard(int(msg.lParam))
                 self.on_remove(int(msg.lParam))
             elif msg.message == WM_WTSSESSION_CHANGE and msg.wParam in (7, 8):
                 self.locked = msg.wParam == 7
+                self._reset_pressed()
                 self.on_reset()
             elif msg.message == WM_POWERBROADCAST and msg.wParam in (4, 7, 18):
                 self.suspended = msg.wParam == 4
+                self._reset_pressed()
                 self.on_reset()
             elif msg.message == WM_ENDSESSION and msg.wParam:
                 self.on_shutdown()

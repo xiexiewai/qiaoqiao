@@ -84,6 +84,67 @@ class NativeEventTests(unittest.TestCase):
             self.message(WM_INPUT, hwnd=self.listener.hwnd + 1)
             self.on_key.assert_called_once()
 
+    def test_alt_tab_missing_make_is_reconstructed_from_each_break(self):
+        device = 17
+        self.listener._dispatch_key(PhysicalEvent(device, "38", True))
+        for _ in range(5):
+            self.listener._dispatch_key(PhysicalEvent(device, "0f", False))
+        self.listener._dispatch_key(PhysicalEvent(device, "38", False))
+
+        self.assertEqual(self.on_key.call_args_list, [
+            unittest.mock.call(PhysicalEvent(device, "38", True)),
+            *[
+                call
+                for _ in range(5)
+                for call in (
+                    unittest.mock.call(PhysicalEvent(device, "0f", True)),
+                    unittest.mock.call(PhysicalEvent(device, "0f", False)),
+                )
+            ],
+            unittest.mock.call(PhysicalEvent(device, "38", False)),
+        ])
+        self.assertFalse(self.listener.alt_pressed or self.listener.tab_pressed)
+
+    def test_observed_tab_make_is_not_double_counted_and_plain_break_passes_through(self):
+        device = 17
+        self.listener._dispatch_key(PhysicalEvent(device, "38", True))
+        self.listener._dispatch_key(PhysicalEvent(device, "0f", True))
+        self.listener._dispatch_key(PhysicalEvent(device, "0f", False))
+        self.listener._dispatch_key(PhysicalEvent(device, "38", False))
+        self.listener._dispatch_key(PhysicalEvent(device, "0f", False))
+
+        self.assertEqual(self.on_key.call_args_list, [
+            unittest.mock.call(PhysicalEvent(device, "38", True)),
+            unittest.mock.call(PhysicalEvent(device, "0f", True)),
+            unittest.mock.call(PhysicalEvent(device, "0f", False)),
+            unittest.mock.call(PhysicalEvent(device, "38", False)),
+            unittest.mock.call(PhysicalEvent(device, "0f", False)),
+        ])
+
+    def test_removing_device_clears_alt_tab_reconciliation_state(self):
+        self.listener.start()
+        device = 17
+        self.listener._dispatch_key(PhysicalEvent(device, "38", True))
+        self.listener._dispatch_key(PhysicalEvent(device, "0f", True))
+        self.message(WM_INPUT_DEVICE_CHANGE, 2, device)
+
+        self.assertNotIn(device, self.listener.alt_pressed)
+        self.assertNotIn(device, self.listener.tab_pressed)
+        self.listener._dispatch_key(PhysicalEvent(device, "0f", False))
+        self.on_key.assert_called_with(PhysicalEvent(device, "0f", False))
+
+    def test_session_reset_clears_alt_tab_reconciliation_state(self):
+        self.listener.start()
+        device = 17
+        self.listener._dispatch_key(PhysicalEvent(device, "38", True))
+        self.listener._dispatch_key(PhysicalEvent(device, "0f", True))
+        self.message(WM_WTSSESSION_CHANGE, 7)
+        self.listener._dispatch_key(PhysicalEvent(device, "0f", False))
+
+        self.assertEqual(self.on_key.call_args_list[-1].args[0], PhysicalEvent(device, "0f", False))
+        self.assertEqual(self.on_key.call_count, 3)
+        self.assertFalse(self.listener.alt_pressed or self.listener.tab_pressed)
+
     def test_lock_and_suspend_reset_and_suppress_events_until_resume(self):
         self.listener.start()
         with patch.object(self.listener, "_read", return_value=PhysicalEvent(1, "1e", True)) as read:
