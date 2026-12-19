@@ -6,7 +6,8 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
@@ -15,10 +16,10 @@ from .achievements import (
     ARROWS, BADGE_IDS, DAYS_TARGET, LEGACY_BADGE_IDS, LETTERS, RULES_VERSION, SINGLE_KEY_TARGET, TOTAL_TARGET,
     Album, CalendarProgress, Earned, keyboard_awards,
 )
-from .core import Counts
+from .core import SLOTS_PER_DAY, Counts, IntradayCounts
 
 FORMAT = "qiaoqiao-backup"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 3
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_COUNT = 2**63 - 1
 MIN_DAY = date(1900, 1, 1)
@@ -33,6 +34,7 @@ class Backup:
     app_version: str
     exported_at: str
     achievements: dict | None = None
+    intraday: IntradayCounts = field(default_factory=dict)
 
     def select(self, start: date | None, end: date | None) -> Counts:
         if start is None and end is None and self.start is None and self.achievements is not None:
@@ -42,7 +44,7 @@ class Backup:
         return select_counts(self.counts, start, end)
 
 
-def select_counts(counts: Counts, start: date, end: date) -> Counts:
+def select_counts[K](counts: dict[tuple[str, K], int], start: date, end: date) -> dict[tuple[str, K], int]:
     lower, upper = start.isoformat(), end.isoformat()
     return {key: value for key, value in counts.items() if lower <= key[0] <= upper}
 
@@ -152,14 +154,43 @@ def _validate_album(album: object, counts: Counts) -> None:
         raise ValueError("完整备份没有可恢复的统计或徽章。")
 
 
+def _parse_intraday(rows: object, counts: Counts) -> IntradayCounts:
+    if not isinstance(rows, list):
+        raise ValueError("分时统计记录必须是数组。")
+    remaining = Counter()
+    for (day, _), count in counts.items():
+        remaining[day] += count
+    slots: IntradayCounts = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"day", "slot", "count"}:
+            raise ValueError("分时统计记录格式无效。")
+        day, slot, count = row["day"], row["slot"], row["count"]
+        _day(day)
+        if day not in remaining or type(slot) is not int or not 0 <= slot < SLOTS_PER_DAY:
+            raise ValueError("分时统计缺少对应的每日记录或时段编号无效。")
+        if (day, slot) in slots:
+            raise ValueError("分时统计包含重复时段。")
+        # An upgrade or legacy import can leave some daily presses unattributed.
+        if type(count) is not int or not 0 <= count <= min(MAX_COUNT, remaining[day]):
+            raise ValueError("分时敲击次数无效或超过当天总数。")
+        remaining[day] -= count
+        slots[day, slot] = count
+    return slots
+
+
 def _parse(payload: object) -> Backup:
     if not isinstance(payload, dict) or payload.get("format") != FORMAT:
         raise ValueError("这不是敲敲备份文件。")
     fmt = payload.get("format_version")
-    if type(fmt) is not int or fmt not in (1, 2):
+    if type(fmt) is not int or fmt not in (1, 2, 3):
         raise ValueError("不支持此备份格式版本，请使用兼容版本的敲敲。")
     required = {"format", "format_version", "app_version", "exported_at", "date_range", "daily_counts", "checksum"}
-    if fmt == 2:
+    if fmt == 3:
+        required.update(("kind", "intraday_counts"))
+        if payload.get("kind") not in ("full", "range"):
+            raise ValueError("无法识别备份类型。")
+    full = fmt == 2 or (fmt == 3 and payload["kind"] == "full")
+    if full:
         required.update(("kind", "achievements"))
         if payload.get("kind") != "full":
             raise ValueError("无法识别完整备份类型。")
@@ -169,7 +200,7 @@ def _parse(payload: object) -> Backup:
     start = end = None
     if isinstance(span, dict) and set(span) == {"start", "end"}:
         start, end = _day(span["start"]), _day(span["end"])
-    elif fmt != 2 or span is not None:
+    elif not full or span is not None:
         raise ValueError("备份必须明确声明起止日期。")
     if start is not None and start > end:
         raise ValueError("备份起始日期不能晚于结束日期。")
@@ -212,8 +243,9 @@ def _parse(payload: object) -> Backup:
     content = {key: value for key, value in payload.items() if key != "checksum"}
     if not hmac.compare_digest(checksum["value"], _checksum(content)):
         raise ValueError("备份校验失败，文件可能已损坏或被修改。")
+    intraday = _parse_intraday(payload["intraday_counts"], counts) if fmt == 3 else {}
     album = payload.get("achievements")
-    if fmt == 2:
+    if full:
         if (start, end) != _extent(counts):
             raise ValueError("完整备份的日期范围必须与记录首尾一致。")
         _validate_album(album, counts)
@@ -222,7 +254,7 @@ def _parse(payload: object) -> Backup:
             upgraded.merge({r["achievement_id"]: Earned(r["earned_day"], r["earned_minute"])
                             for r in album["unlocks"]})
             album = upgraded.snapshot()
-    return Backup(start, end, counts, version, stamp, album)
+    return Backup(start, end, counts, version, stamp, album, intraday)
 
 
 def read_backup(path: Path) -> Backup:
@@ -244,15 +276,17 @@ def _extent(counts: Counts) -> tuple[date | None, date | None]:
 
 
 def write_backup(path: Path, counts: Counts, start: date | None, end: date | None,
-                 achievements: dict | None = None) -> Path:
+                 achievements: dict | None = None, intraday: IntradayCounts | None = None) -> Path:
     """Called in the persistence worker with a detached in-memory snapshot."""
     if achievements is not None:
         start, end = _extent(counts)
     else:
         counts = select_counts(counts, start, end)
+        intraday = select_counts(intraday or {}, start, end)
     payload = {
         "format": FORMAT,
-        "format_version": 2 if achievements is not None else FORMAT_VERSION,
+        "format_version": FORMAT_VERSION,
+        "kind": "full" if achievements is not None else "range",
         "app_version": __version__,
         "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "date_range": {"start": start.isoformat(), "end": end.isoformat()} if start else None,
@@ -260,9 +294,13 @@ def write_backup(path: Path, counts: Counts, start: date | None, end: date | Non
             {"day": day, "key_id": key, "count": count}
             for (day, key), count in sorted(counts.items())
         ],
+        "intraday_counts": [
+            {"day": day, "slot": slot, "count": count}
+            for (day, slot), count in sorted((intraday or {}).items())
+        ],
     }
     if achievements is not None:
-        payload.update(kind="full", achievements=achievements)
+        payload["achievements"] = achievements
     payload["checksum"] = {"algorithm": "sha256", "value": _checksum(payload)}
     _parse(payload)
     raw = (json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QFrame, QGridLayout, QLabel, QScrollArea, QSizePolicy, QToolTip, QVBoxLayout, QWidget,
 )
 
-from .core import DailyTotal, TrendSnapshot
+from .core import SLOTS_PER_DAY, DailyTotal, TrendSnapshot
 from .keys import key_name
 from .theme import (
     BACKGROUND, BOARD, BORDER, GRID, KEY_DISABLED, KEY_IDLE, MINT, MUTED,
@@ -30,6 +30,152 @@ def day_tooltip(item: DailyTotal, today: date) -> str:
     else:
         detail = f"{item.count:,} 次" + ("（截至当前）" if item.day == today else "")
     return f"{item.day:%Y/%m/%d}\n{detail}"
+
+
+class IntradayBarChart(QWidget):
+    """A single day's local half hours, independent of the displayed keyboard."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(80)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.day: date | None = None
+        self.values = (0,) * SLOTS_PER_DAY
+        self.total = 0
+        self.current: int | None = None
+        self.peak: int | None = None
+        self.selected: int | None = None
+
+    def set_counts(self, day: date, values: tuple[int, ...], total: int, current: int | None) -> None:
+        if (self.day, self.values, self.total, self.current) == (day, values, total, current):
+            return
+        if self.day != day or self.current != current:
+            self._select(None)
+        self.day, self.values, self.total, self.current = day, values, total, current
+        observed = values[:current + 1] if current is not None else values
+        self.peak = values.index(max(observed)) if any(observed) else None
+        self.setAccessibleName("今日敲击分布" if current is not None else "当日敲击分布")
+        self.setAccessibleDescription(self.summary())
+        if self.selected is not None and QToolTip.isVisible():
+            self._show_tip(self.selected)
+        self.update()
+
+    @staticmethod
+    def interval(slot: int) -> str:
+        def clock(i: int) -> str:
+            return f"{i // 2:02d}:{i % 2 * 30:02d}"
+
+        return f"{clock(slot)} - {clock(slot + 1)}"
+
+    def summary(self) -> str:
+        if self.selected is not None:
+            slot = self.selected
+            if not self.values[slot] and sum(self.values) < self.total:
+                return f"{self.interval(slot)}   无分时记录"
+            detail = "截至当前" if slot == self.current else ""
+        elif self.peak is not None:
+            slot, detail = self.peak, "峰值"
+        else:
+            return "暂无分时数据" if self.total else "暂无敲击记录"
+        return f"{detail}  {self.interval(slot)}   {self.values[slot]:,} 次".strip()
+
+    def _select(self, slot: int | None) -> None:
+        if slot == self.selected:
+            return
+        self.selected = slot
+        if slot is None:
+            QToolTip.hideText()
+        else:
+            self._show_tip(slot)
+        self.update()
+
+    def _show_tip(self, slot: int) -> None:
+        tip = self.summary()
+        if self.values[slot] and self.total:
+            tip += f"\n全天占比  {self.values[slot] / self.total:.1%}"
+        point = self.rect().center()
+        point.setX(round((slot + .5) * self.width() / SLOTS_PER_DAY))
+        QToolTip.showText(self.mapToGlobal(point), tip, self)
+
+    def _hover(self, pos: QPointF) -> None:
+        slot = int(pos.x() * SLOTS_PER_DAY / self.width())
+        if not 20 <= pos.y() < self.height() - 17 or not 0 <= slot < SLOTS_PER_DAY:
+            slot = None
+        elif self.current is not None and slot > self.current:
+            slot = None
+        self._select(slot)
+
+    def enterEvent(self, event):
+        self._hover(event.position())
+        super().enterEvent(event)
+
+    def mouseMoveEvent(self, event):
+        self._hover(event.position())
+
+    def leaveEvent(self, event):
+        self._select(None)
+        super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        self._select(None)
+        super().hideEvent(event)
+
+    def focusOutEvent(self, event):
+        self._select(None)
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        last = self.current if self.current is not None else SLOTS_PER_DAY - 1
+        index = self.selected if self.selected is not None else (self.peak or 0)
+        targets = {Qt.Key.Key_Left: max(0, index - 1), Qt.Key.Key_Right: min(last, index + 1),
+                   Qt.Key.Key_Home: 0, Qt.Key.Key_End: last, Qt.Key.Key_Escape: None}
+        if event.key() in targets:
+            self._select(targets[event.key()])
+        else:
+            super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        painter.setFont(chart_font())
+        width, bottom = self.width(), self.height() - 18
+        partial = self.peak is not None and sum(self.values) < self.total
+        title = self.accessibleName() + (" · 部分时段数据" if partial else "")
+        detail = self.summary()
+        metrics = painter.fontMetrics()
+        room = max(0, width - metrics.horizontalAdvance(detail) - 8)
+        if room < metrics.horizontalAdvance(title):
+            title = "部分数据" if partial else "敲击分布"
+        painter.setPen(QColor(MINT if self.hasFocus() else TEXT))
+        painter.drawText(QRectF(0, 0, room, 19), Qt.AlignmentFlag.AlignVCenter, title)
+        painter.setPen(QColor(PINK if self.selected is not None else MUTED))
+        painter.drawText(QRectF(0, 0, width, 19), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, detail)
+        maximum = self.values[self.peak] if self.peak is not None else 1
+        step = width / SLOTS_PER_DAY
+        for slot, count in enumerate(self.values):
+            x = round(slot * step) + 1
+            bar_width = max(1, round((slot + 1) * step) - x - 1)
+            if self.current is not None and slot > self.current:
+                painter.fillRect(x, bottom - 1, bar_width, 1, QColor(GRID))
+                continue
+            ratio = count / maximum
+            height = max(3, round((bottom - 26) * ratio)) if count else 2
+            color = heat_color(ratio) if count else QColor(BORDER)
+            if slot == self.current:
+                color = QColor(MINT)
+            if slot == self.selected:
+                color = QColor(PINK)
+                painter.fillRect(x, 21, bar_width, bottom - 21, QColor(KEY_IDLE))
+            if slot == self.current:
+                painter.fillRect(x + bar_width // 2 - 2, bottom - height - 5, 4, 3, QColor(MINT))
+            painter.fillRect(x, bottom - height, bar_width, height, color)
+        painter.setPen(QColor(MUTED))
+        painter.setFont(chart_font(numbers=True))
+        for hour in range(0, 25, 3 if width >= 500 else 6):
+            x = max(0, min(width - 44, width * hour / 24 - 22))
+            painter.drawText(QRectF(x, bottom + 1, 44, 17), Qt.AlignmentFlag.AlignCenter, f"{hour:02d}:00")
+        painter.end()
 
 
 class SummaryCard(QFrame):

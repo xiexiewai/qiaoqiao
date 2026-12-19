@@ -34,14 +34,39 @@ class StorageTests(unittest.TestCase):
             self.database.save({("2026-10-30", "1e"): 99, ("2026-10-30", "30"): -1})
         self.assertEqual(self.database.load(), {("2026-10-30", "1e"): 3})
 
-    def test_schema_only_contains_daily_aggregates(self):
+    def test_v2_upgrade_preserves_daily_totals_without_inventing_slots(self):
+        values = {("2026-10-30", "1e"): 7}
+        self.database.save(values)
         with closing(sqlite3.connect(self.database.path)) as connection:
             columns = [row[1] for row in connection.execute("PRAGMA table_info(daily_counts)")]
+            connection.execute("DROP TABLE intraday_counts")
+            connection.execute("PRAGMA user_version=2")
         self.assertEqual(columns, ["day", "key_id", "count"])
+        self.database.initialize()
+        self.database.initialize()
+        model = self.database.load_model()
+        self.assertEqual(model.counts, values)
+        self.assertFalse(model.intraday)
+        with closing(sqlite3.connect(self.database.path)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            columns = [row[1] for row in connection.execute("PRAGMA table_info(intraday_counts)")]
+            self.assertEqual(columns, ["day", "slot", "count"])
+
+    def test_slot_constraint_rolls_back_daily_counts_and_range_delete(self):
+        values = {("2026-10-30", "1e"): 7}
+        slots = {("2026-10-30", 47): 3}
+        day = date(2026, 10, 30)
+        self.database.save(values, intraday=slots)
+        for write in (self.database.save, lambda *args: self.database.replace_range(day, day, *args)):
+            with self.assertRaises(sqlite3.IntegrityError):
+                write({("2026-10-30", "1e"): 8}, None, {("2026-10-30", 48): 1})
+            restored = self.database.load_model()
+            self.assertEqual(restored.counts, values)
+            self.assertEqual(restored.intraday, slots)
 
     def test_newer_schema_is_not_silently_downgraded(self):
         with closing(sqlite3.connect(self.database.path)) as connection:
-            connection.execute("PRAGMA user_version=3")
+            connection.execute("PRAGMA user_version=4")
         with self.assertRaises(RuntimeError):
             self.database.initialize()
 
@@ -49,23 +74,24 @@ class StorageTests(unittest.TestCase):
         started, finish = threading.Event(), threading.Event()
         actual_save = self.database.save
 
-        def slow_save(values, album):
+        def slow_save(values, album, intraday):
             started.set()
             self.assertTrue(finish.wait(3))
-            actual_save(values, album)
+            actual_save(values, album, intraday)
 
         self.database.save = slow_save
         model = CounterModel()
         persistence = Persistence(model, self.database)
         try:
-            model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 30))
+            model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 30), minute="09:29")
             persistence.tick()
             self.assertTrue(started.wait(3))
             model.accept(PhysicalEvent(1, "1e", False), date(2026, 10, 30))
-            model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 30))
+            model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 30), minute="09:30")
             finish.set()
             self.assertTrue(persistence.flush())
             self.assertEqual(self.database.load()[("2026-10-30", "1e")], 2)
+            self.assertEqual(self.database.load_model().day_slots(date(2026, 10, 30))[18:20], (1, 1))
         finally:
             finish.set()
             persistence.close()
@@ -76,14 +102,15 @@ class StorageTests(unittest.TestCase):
         model = CounterModel()
         persistence = Persistence(model, self.database)
         try:
-            model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 30))
+            model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 30), minute="11:00")
             self.assertFalse(persistence.flush())
             self.assertEqual(persistence.error, "disk full")
             model.accept(PhysicalEvent(1, "1e", False), date(2026, 10, 30))
-            model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 30))
+            model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 30), minute="11:02")
             self.database.save = actual_save
             self.assertTrue(persistence.flush())
             self.assertEqual(self.database.load()[("2026-10-30", "1e")], 2)
+            self.assertEqual(self.database.load_model().intraday, {("2026-10-30", 22): 2})
             self.assertIsNone(persistence.error)
         finally:
             persistence.close()
@@ -123,14 +150,14 @@ class StorageTests(unittest.TestCase):
                 original_save = self.database.save
                 calls = []
 
-                def save(values, album):
+                def save(values, album, intraday):
                     calls.append(dict(values))
                     if len(calls) == 1:
                         started.set()
                         self.assertTrue(finish.wait(3))
                         if fail_old:
                             raise OSError("old failure")
-                    original_save(values, album)
+                    original_save(values, album, intraday)
 
                 model = CounterModel({("2026-10-09", "1e"): 100})
                 model.dirty.add(("2026-10-09", "1e"))
@@ -140,7 +167,7 @@ class StorageTests(unittest.TestCase):
                     with patch.object(self.database, "save", side_effect=save):
                         persistence.tick()
                         self.assertTrue(started.wait(3))
-                        model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 9))
+                        model.accept(PhysicalEvent(1, "1e", True), date(2026, 10, 9), minute="11:13")
                         model.counts[("2026-11-01", "30")] = 12
                         model.dirty.add(("2026-11-01", "30"))
                         persistence.begin_import(date(2026, 10, 1), date(2026, 10, 31),
@@ -149,6 +176,9 @@ class StorageTests(unittest.TestCase):
                         finish.set()
                         self.assertTrue(persistence.finish_import(wait=True))
                     self.assertEqual(read_backup(backup).counts, {("2026-10-09", "1e"): 101})
+                    self.assertEqual(read_backup(backup).intraday, {("2026-10-09", 22): 1})
+                    self.assertFalse(model.intraday)
+                    self.assertFalse(self.database.load_model().intraday)
                     self.assertEqual(model.counts[("2026-10-09", "1e")], 50)
                     self.assertEqual(model.counts[("2026-11-01", "30")], 12)
                     self.assertEqual(model.pressed, {(1, "1e")})

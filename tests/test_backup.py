@@ -47,7 +47,42 @@ class BackupTests(unittest.TestCase):
         self.assertIsNotNone(datetime.fromisoformat(backup.exported_at).utcoffset())
         self.assertEqual(set(self.payload), {
             "format", "format_version", "app_version", "exported_at", "date_range", "daily_counts", "checksum",
+            "kind", "intraday_counts",
         })
+
+    def test_legacy_range_and_full_have_no_intraday_data(self):
+        for version in (1, 2):
+            album = Album.rebuild(self.counts).snapshot() if version == 2 else None
+            write_backup(self.path, self.counts, self.start, self.end, album)
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+            payload["format_version"] = version
+            del payload["intraday_counts"]
+            if version == 1:
+                del payload["kind"]
+            self.write_payload(payload)
+            backup = read_backup(self.path)
+            self.assertFalse(backup.intraday)
+            self.assertEqual(backup.achievements, album)
+
+    def test_v3_range_filters_slots_and_checks_totals_and_types(self):
+        day = "2026-10-09"
+        slots = {(day, 0): 10, (day, 47): 35, ("2026-09-30", 1): 8}
+        write_backup(self.path, self.counts, self.start, self.end, intraday=slots)
+        self.assertEqual(read_backup(self.path).intraday, {(day, 0): 10, (day, 47): 35})
+        original = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual((original["format_version"], original["kind"]), (3, "range"))
+        for change in ({"slot": True}, {"slot": 48}, {"slot": -1}, {"slot": 47},
+                       {"day": "2026-09-30"}, {"day": "2026-10-08"}, {"count": -1},
+                       {"count": 16}, {"count": False}, {"count": 1.5}, {"key_id": "1e"}):
+            payload = deepcopy(original)
+            payload["intraday_counts"][0].update(change)
+            self.write_payload(payload)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read_backup(self.path)
+        original["intraday_counts"][0]["count"] = 11
+        self.write_payload(original, checksum=False)
+        with self.assertRaisesRegex(ValueError, "校验失败"):
+            read_backup(self.path)
 
     def test_empty_range_is_explicit_and_can_be_restored(self):
         write_backup(self.path, {}, self.start, self.end)
@@ -142,7 +177,7 @@ class BackupTests(unittest.TestCase):
             write_backup(self.path, {("2026-10-09", "1e"): -1}, self.start, self.end)
         self.assertEqual(self.path.read_bytes(), original)
 
-    def test_v2_corrupt_awards_progress_and_ranges_are_rejected_even_if_resigned(self):
+    def test_full_corrupt_awards_progress_and_ranges_are_rejected_even_if_resigned(self):
         album = Album.rebuild(self.counts)
         write_backup(self.path, self.counts, None, None, album.snapshot())
         original = json.loads(self.path.read_text(encoding="utf-8"))

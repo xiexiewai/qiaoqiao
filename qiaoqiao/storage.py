@@ -9,7 +9,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from .achievements import Album, Earned, RULES_VERSION
-from .core import Counts, CounterModel
+from .core import CountBatch, Counts, CounterModel, IntradayCounts
 from .backup import select_counts, validate_unlocks, write_backup
 
 
@@ -21,7 +21,7 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=1)) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise RuntimeError("数据库版本高于当前程序版本，请使用较新版本的敲敲。")
             connection.execute("PRAGMA journal_mode=WAL")
             with connection:
@@ -34,6 +34,10 @@ class Database:
                         PRIMARY KEY (day, key_id)
                     ) WITHOUT ROWID
                 """)
+                connection.execute("""CREATE TABLE IF NOT EXISTS intraday_counts (
+                    day TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 47),
+                    count INTEGER NOT NULL CHECK(count >= 0), PRIMARY KEY (day, slot)
+                ) WITHOUT ROWID""")
                 connection.execute("""CREATE TABLE IF NOT EXISTS achievement_unlocks (
                     achievement_id TEXT PRIMARY KEY NOT NULL, earned_day TEXT NOT NULL, earned_minute TEXT
                 ) WITHOUT ROWID""")
@@ -45,7 +49,7 @@ class Database:
                     raise RuntimeError("成就规则版本过高，请使用较新版本的敲敲。")
                 if version < 2 or not row or row[0] != RULES_VERSION:
                     self._write_album(connection, self._rebuilt_snapshot(connection))
-                connection.execute("PRAGMA user_version=2")
+                connection.execute("PRAGMA user_version=3")
 
     @staticmethod
     def _unlocks(connection) -> list[dict]:
@@ -87,10 +91,18 @@ class Database:
             album = Album.from_snapshot({"rules_version": version, "unlocks": self._unlocks(connection),
                                          "progress": json.loads(payload)})
             album.align(date.today().isoformat(), counts)
-            return CounterModel(counts, album)
+            slots = {(day, slot): n for day, slot, n in connection.execute("SELECT day,slot,count FROM intraday_counts")}
+            return CounterModel(counts, album, slots)
 
-    def save(self, totals: Counts, snapshot: dict | None = None):
-        if not totals and snapshot is None:
+    @staticmethod
+    def _write_intraday(connection, intraday: IntradayCounts) -> None:
+        connection.executemany("""
+            INSERT INTO intraday_counts(day, slot, count) VALUES (?, ?, ?)
+            ON CONFLICT(day, slot) DO UPDATE SET count=excluded.count
+        """, ((day, slot, n) for (day, slot), n in intraday.items()))
+
+    def save(self, totals: Counts, snapshot: dict | None = None, intraday: IntradayCounts | None = None) -> None:
+        if not totals and not intraday and snapshot is None:
             return
         with closing(sqlite3.connect(self.path, timeout=1)) as connection:
             with connection:
@@ -98,25 +110,30 @@ class Database:
                     INSERT INTO daily_counts(day, key_id, count) VALUES (?, ?, ?)
                     ON CONFLICT(day, key_id) DO UPDATE SET count=excluded.count
                 """, ((day, key_id, count) for (day, key_id), count in totals.items()))
+                if intraday:
+                    self._write_intraday(connection, intraday)
                 self._write_album(connection, snapshot if snapshot is not None else self._rebuilt_snapshot(connection))
 
-    def replace_range(self, start: date | None, end: date | None, totals: Counts, snapshot: dict | None = None) -> None:
+    def replace_range(self, start: date | None, end: date | None, totals: Counts, snapshot: dict | None = None,
+                      intraday: IntradayCounts | None = None) -> None:
         if start is None or end is None:
-            if start != end or totals:
+            if start != end or totals or intraday:
                 raise ValueError("无统计范围时不能覆盖记录。")
         else:
             lower, upper = start.isoformat(), end.isoformat()
-            if lower > upper or any(not lower <= day <= upper for day, _ in totals):
+            if lower > upper or any(not lower <= day <= upper for rows in (totals, intraday or {}) for day, _ in rows):
                 raise ValueError("导入记录必须位于所选日期范围内。")
         with closing(sqlite3.connect(self.path, timeout=1)) as connection:
             with connection:
                 if start is not None:
-                    connection.execute("DELETE FROM daily_counts WHERE day BETWEEN ? AND ?",
-                                       (start.isoformat(), end.isoformat()))
+                    connection.execute("DELETE FROM daily_counts WHERE day BETWEEN ? AND ?", (lower, upper))
+                    connection.execute("DELETE FROM intraday_counts WHERE day BETWEEN ? AND ?", (lower, upper))
                 connection.executemany(
                     "INSERT INTO daily_counts(day, key_id, count) VALUES (?, ?, ?)",
                     ((day, key, count) for (day, key), count in totals.items()),
                 )
+                if intraday:
+                    self._write_intraday(connection, intraday)
                 self._write_album(connection, snapshot if snapshot is not None else self._rebuilt_snapshot(connection))
 
 
@@ -126,13 +143,13 @@ class Persistence:
         self.database = database
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daily-counts")
         self.future: Future | None = None
-        self.snapshot: Counts = {}
+        self.snapshot = CountBatch()
         self.last_saved: datetime | None = None
         self.error: str | None = None
         self._last_attempt = 0.0
         self.import_future: Future | None = None
-        self._import_pending: Counts = {}
-        self._import_counts: Counts = {}
+        self._import_pending = CountBatch()
+        self._import_counts = CountBatch()
 
     def _collect(self, wait=False):
         if self.future is None or (not wait and not self.future.done()):
@@ -147,14 +164,16 @@ class Persistence:
             self.error = None
         finally:
             self.future = None
-            self.snapshot = {}
+            self.snapshot = CountBatch()
 
     def _submit(self):
         if self.future is not None or not self.model.dirty:
             return
         snapshot = self.model.snapshot_dirty()
         try:
-            self.future = self.executor.submit(self.database.save, snapshot, self.model.album.snapshot())
+            self.future = self.executor.submit(
+                self.database.save, snapshot.daily, self.model.album.snapshot(), snapshot.intraday,
+            )
         except Exception:
             self.model.retry(snapshot)
             raise
@@ -177,13 +196,16 @@ class Persistence:
         return not self.model.dirty and self.error is None
 
     def begin_import(self, start: date | None, end: date | None, totals: Counts, backup_path: Path,
-                     incoming: dict | None = None) -> None:
+                     incoming: dict | None = None, intraday: IntradayCounts | None = None) -> None:
         """The caller pauses counting until finish_import completes on the GUI thread."""
         if self.import_future is not None:
             raise RuntimeError("已有导入正在执行。")
-        replacement = self.model.restored_counts(start, end, totals) if start else dict(self.model.counts)
-        pending = {key: self.model.counts[key] for key in self.model.dirty | self.snapshot.keys()}
+        replacement = self.model.restored_counts(start, end, CountBatch(totals, intraday or {})) if start else (
+            CountBatch(dict(self.model.counts), dict(self.model.intraday))
+        )
+        pending = self.model.pending_counts(self.snapshot)
         before = select_counts(self.model.counts, start, end) if start else {}
+        before_slots = select_counts(self.model.intraday, start, end) if start else {}
         local = self.model.album.snapshot()
         local_unlocks = self.model.album.unlocks.copy()
         previous = self.future
@@ -195,21 +217,21 @@ class Persistence:
                 except Exception:
                     # Its latest absolute values are included in pending below.
                     pass
-            if pending:
-                self.database.save(pending, local)
+            if pending.daily:
+                self.database.save(pending.daily, local, pending.intraday)
             if start is not None:
                 backup_path.parent.mkdir(parents=True, exist_ok=True)
-                write_backup(backup_path, before, start, end)
+                write_backup(backup_path, before, start, end, intraday=before_slots)
             imported = Album.from_snapshot(incoming) if incoming is not None else None
-            if imported is not None and replacement == totals:
+            if imported is not None and replacement.daily == totals:
                 album = imported
-                album.align(date.today().isoformat(), replacement)
+                album.align(date.today().isoformat(), replacement.daily)
             else:
-                album = Album.rebuild(replacement)
+                album = Album.rebuild(replacement.daily)
                 if imported is not None:
                     album.merge(imported.unlocks)
             album.merge(local_unlocks)
-            self.database.replace_range(start, end, totals, album.snapshot())
+            self.database.replace_range(start, end, totals, album.snapshot(), intraday)
             return album
 
         future = self.executor.submit(restore)
@@ -218,7 +240,7 @@ class Persistence:
         self._import_counts = replacement
         # Ownership of the old save and its retry moves to the import job.
         self.future = None
-        self.snapshot = {}
+        self.snapshot = CountBatch()
 
     def finish_import(self, wait: bool = False) -> bool:
         if self.import_future is None or (not wait and not self.import_future.done()):
@@ -236,8 +258,8 @@ class Persistence:
             return True
         finally:
             self.import_future = None
-            self._import_pending = {}
-            self._import_counts = {}
+            self._import_pending = CountBatch()
+            self._import_counts = CountBatch()
 
     def close(self):
         self.executor.shutdown(wait=True)

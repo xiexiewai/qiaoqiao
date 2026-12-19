@@ -8,7 +8,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QDate, QPoint, QSettings, Qt, QTimer
 from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QScrollArea, QSystemTrayIcon
 
 from qiaoqiao.app import Controller, InstanceGuard, milestone_message
 from qiaoqiao.keys import PhysicalEvent
@@ -426,10 +426,22 @@ class AppTests(unittest.TestCase):
         self.assertTrue(window.other_label.isHidden())
         self.assertEqual(window.keyboard.keyboard_layout.layout_id, "60")
 
+    def test_keyboard_fits_at_startup_size_without_scrolling(self):
+        window = self.controller.window
+        scroll = next(area for area in window.keyboard_page.findChildren(QScrollArea)
+                      if area.widget() is window.keyboard)
+        for layout in LAYOUTS:
+            with self.subTest(layout=layout.layout_id):
+                window.set_keyboard_layout(layout.layout_id)
+                APPLICATION.processEvents()
+                self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+        self.assertEqual(window.size().toTuple(), (1280, 760))
+
     def test_every_layout_fits_and_heatmap_pixels_reflect_counts(self):
         window = self.controller.window
         for layout in LAYOUTS:
-            for size in ((1040, 570), (1260, 680)):
+            for size in ((1040, 570), (1280, 760)):
                 with self.subTest(layout=layout.layout_id, size=size):
                     window.resize(*size)
                     window.set_keyboard_layout(layout.layout_id)

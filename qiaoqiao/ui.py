@@ -1,7 +1,7 @@
 """Compact keyboard-first Qt Widgets interface."""
 
 import math
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from time import monotonic
 
@@ -15,10 +15,10 @@ from PySide6.QtWidgets import (
 from .achievements import Badge
 from .album_view import AchievementNotice, AlbumPage
 from .backup import MIN_DAY, Backup, select_counts
-from .core import Counts, CounterModel, date_range, move_date
+from .core import Counts, CounterModel, date_range, half_hour, move_date
 from .keys import key_name
 from .layouts import DEFAULT_LAYOUT, LAYOUTS, LAYOUT_BY_ID
-from .trends import TrendPage
+from .trends import IntradayBarChart, TrendPage
 from .theme import (
     BACKGROUND, BOARD, BORDER, GRID, KEY_DISABLED, KEY_IDLE, KEY_MUTED, MINT, MUTED,
     PINK, SHADOW, STYLE, HeatLegend, PixelButton, PixelDateEdit, PixelToolButton,
@@ -199,7 +199,7 @@ class BackupDialog(QDialog):
                 f"本机记录（预览时）：{self._summary(current)}"
             )
             if start:
-                warning = ("所选范围将完整替换，缺失的日期和按键会被清除。" if incoming else
+                warning = ("所选范围将完整替换，缺失的日期、按键和分时统计会被清除。" if incoming else
                            "所选范围没有导入记录，将清空该范围的本机数据。")
                 warning += "\n范围外数据保留。覆盖前将自动备份；执行期间暂停计数。"
             else:
@@ -457,7 +457,7 @@ class StatsWindow(QMainWindow):
         self.setWindowIcon(application_icon())
         self.setPalette(palette())
         self.setStyleSheet(STYLE)
-        self.resize(1260, 680)
+        self.resize(1280, 760)
         self.setMinimumSize(1040, 570)
         self.period = "day"
         self.anchor = date.today()
@@ -578,9 +578,15 @@ class StatsWindow(QMainWindow):
         separator.setFixedHeight(1)
         keyboard_page_layout.addWidget(separator)
 
+        summary_block = QVBoxLayout()
+        summary_block.setSpacing(0)
         summary = QHBoxLayout()
-        summary.setSpacing(16)
-        titles = QVBoxLayout()
+        summary.setSpacing(24)
+        # Shift the chart into the gap above the legend without moving the keyboard.
+        offset = keyboard_page_layout.spacing()
+        self.summary_titles = QWidget()
+        titles = QVBoxLayout(self.summary_titles)
+        titles.setContentsMargins(0, 0, 0, offset)
         titles.setSpacing(5)
         self.range_label = QLabel()
         self.range_label.setObjectName("range")
@@ -588,9 +594,14 @@ class StatsWindow(QMainWindow):
         self.active_label.setObjectName("muted")
         titles.addWidget(self.range_label)
         titles.addWidget(self.active_label)
-        summary.addLayout(titles)
-        summary.addStretch()
+        summary.addWidget(self.summary_titles)
+        chart_column = QVBoxLayout()
+        chart_column.setContentsMargins(0, offset, 0, 0)
+        self.intraday = IntradayBarChart()
+        chart_column.addWidget(self.intraday)
+        summary.addLayout(chart_column, 1)
         total_column = QVBoxLayout()
+        total_column.setContentsMargins(0, 0, 0, offset)
         total_column.setSpacing(2)
         total_caption = QLabel("总敲击")
         total_caption.setObjectName("muted")
@@ -606,14 +617,19 @@ class StatsWindow(QMainWindow):
         self.total_scroll.viewport().setObjectName("totalViewport")
         self.total_scroll.setWidget(self.total_label)
         total_column.addWidget(self.total_scroll)
+        self.daily_heat_legend = HeatLegend()
+        total_column.addWidget(self.daily_heat_legend, alignment=Qt.AlignmentFlag.AlignRight)
         summary.addLayout(total_column)
-        keyboard_page_layout.addLayout(summary)
+        summary_block.addLayout(summary)
 
-        legend = QHBoxLayout()
+        self.heat_legend_row = QWidget()
+        legend = QHBoxLayout(self.heat_legend_row)
+        legend.setContentsMargins(0, 0, 0, 0)
         legend.addWidget(QLabel("按键热度"))
         legend.addStretch()
         legend.addWidget(HeatLegend())
-        keyboard_page_layout.addLayout(legend)
+        summary_block.addWidget(self.heat_legend_row)
+        keyboard_page_layout.addLayout(summary_block)
         self.keyboard = KeyboardWidget()
         self.keyboard.set_keyboard_layout(self.keyboard_layout)
         keyboard_scroll = QScrollArea()
@@ -763,6 +779,10 @@ class StatsWindow(QMainWindow):
 
     def _update_controls(self):
         enabled = self.period != "all"
+        self.intraday.setVisible(self.period == "day")
+        self.summary_titles.setVisible(self.period != "day")
+        self.heat_legend_row.setVisible(self.period != "day")
+        self.daily_heat_legend.setVisible(self.period == "day")
         self.date_edit.setEnabled(enabled)
         self.previous.setEnabled(enabled and self.anchor > date(1900, 1, 1))
         self.today_button.setEnabled(enabled and self.anchor != date.today())
@@ -794,7 +814,8 @@ class StatsWindow(QMainWindow):
                 self._trend_updated_at = now
             self._trend_force_refresh = False
             return
-        render_key = (model.revision, self.period, self.anchor, self.keyboard_layout.layout_id)
+        current = half_hour(datetime.now().time()) if self.period == "day" and self.anchor == today else None
+        render_key = (model.revision, self.period, self.anchor, self.keyboard_layout.layout_id, current)
         if render_key != self._render_key:
             totals = model.totals(self.period, self.anchor)
             start, end = date_range(self.period, self.anchor)
@@ -811,7 +832,10 @@ class StatsWindow(QMainWindow):
                 if model.first_day:
                     label += f"  自 {model.first_day:%Y/%m/%d}"
             self.range_label.setText(label)
-            self.total_label.setText(f"{sum(totals.values()):,}")
+            total = sum(totals.values())
+            self.total_label.setText(f"{total:,}")
+            if self.period == "day":
+                self.intraday.set_counts(self.anchor, model.day_slots(self.anchor), total, current)
             used = sum(1 for count in totals.values() if count)
             self.active_label.setText(f"已使用 {used} 个按键")
             visible_ids = self.keyboard_layout.key_ids
@@ -828,6 +852,10 @@ class StatsWindow(QMainWindow):
     def invalidate_counts(self) -> None:
         self._render_key = None
         self._trend_force_refresh = True
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.intraday.setFixedHeight(max(64, min(104, self.height() - 656)))
 
     def restore(self):
         self._trend_force_refresh = True

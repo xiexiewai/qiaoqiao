@@ -68,6 +68,8 @@ class BackupAppTests(unittest.TestCase):
         self.tap()
         self.controller._poll_transfer(wait=True)
         self.assertEqual(read_backup(path).counts, {(self.today.isoformat(), "1e"): 1})
+        self.assertEqual(sum(read_backup(path).intraday.values()), 1)
+        self.assertEqual(sum(self.controller.model.day_slots(self.today)), 2)
         self.assertEqual(self.controller.model.counts[(self.today.isoformat(), "1e")], 2)
         self.assertTrue(self.controller.export_action.isEnabled())
         self.results.assert_called_once()
@@ -91,10 +93,27 @@ class BackupAppTests(unittest.TestCase):
         self.controller._poll_transfer(wait=True)
         backup = read_backup(path)
         self.assertEqual((backup.start, backup.end), (self.today, self.today))
+        self.assertEqual(sum(backup.intraday.values()), 1)
         restored = Album.from_snapshot(backup.achievements)
         self.assertEqual(restored.total, 1)
         self.assertEqual(restored.unlocks["first_press"], self.controller.model.album.unlocks["first_press"])
         self.assertIsNotNone(restored.unlocks["first_press"].minute)
+
+    def test_full_backup_subrange_keeps_outside_slots_and_refreshes_chart(self):
+        self.tap()
+        original = dict(self.controller.model.intraday)
+        counts = {(self.yesterday.isoformat(), "1e"): 12, (self.today.isoformat(), "30"): 20}
+        slots = {(self.yesterday.isoformat(), 47): 12, (self.today.isoformat(), 0): 20}
+        path = write_backup(self.directory / "slots.json", counts, None, None, Album.rebuild(counts).snapshot(), slots)
+        backup = read_backup(path)
+        self.controller.start_import(backup, self.yesterday, self.yesterday)
+        self.controller._poll_transfer(wait=True)
+        self.assertEqual(self.database.load_model().intraday, original | {(self.yesterday.isoformat(), 47): 12})
+        self.controller.start_import(backup, self.yesterday, self.today, full=True)
+        self.controller._poll_transfer(wait=True)
+        self.assertEqual(self.database.load_model().intraday, slots)
+        self.assertEqual(self.controller.model.intraday, slots)
+        self.assertEqual(self.controller.window.intraday.values[0], 20)
 
     def test_full_and_explicit_partial_restore_at_identical_dates(self):
         counts = {(self.today.isoformat(), "1e"): 7}
@@ -403,14 +422,20 @@ class BackupAppTests(unittest.TestCase):
         self.tap()
         self.tap("30")
         original = dict(self.controller.model.counts)
+        slots = dict(self.controller.model.intraday)
         self.controller.start_import(self.incoming({}), self.today, self.today)
         self.controller._poll_transfer(wait=True)
         self.assertEqual(self.database.load(), {})
+        self.assertEqual(self.database.load_model().intraday, {})
+        self.assertEqual(self.controller.model.intraday, {})
         before = read_backup(self.controller._transfer_path)
+        self.assertEqual(before.intraday, slots)
         self.controller.start_import(before, self.today, self.today)
         self.controller._poll_transfer(wait=True)
         self.assertEqual(self.database.load(), original)
         self.assertEqual(self.controller.model.counts, original)
+        self.assertEqual(self.database.load_model().intraday, slots)
+        self.assertEqual(self.controller.model.intraday, slots)
         self.assertEqual(len(list((self.directory / "backups").glob("*.qiaoqiao.json"))), 2)
 
     def test_import_crossing_midnight_resumes_with_the_new_day_baseline(self):

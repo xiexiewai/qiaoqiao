@@ -1,10 +1,10 @@
 import math
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
-from PySide6.QtCore import QDate, Qt
-from PySide6.QtGui import QColor, QFontMetricsF
+from PySide6.QtCore import QDate, QEvent, QPointF, Qt
+from PySide6.QtGui import QColor, QFontMetricsF, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolTip
 
@@ -45,6 +45,100 @@ class TrendViewTests(unittest.TestCase):
     def tap(self, key="1e"):
         self.model.accept(PhysicalEvent(1, key, True), self.today)
         self.model.accept(PhysicalEvent(1, key, False), self.today)
+
+    def test_daily_chart_uses_summary_width_and_range_labels_remain_in_other_periods(self):
+        self.window.resize(1280, 760)
+        APPLICATION.processEvents()
+
+        self.assertFalse(self.window.range_label.isVisible())
+        self.assertFalse(self.window.active_label.isVisible())
+        self.assertTrue(self.window.intraday.isVisible())
+        self.assertFalse(self.window.heat_legend_row.isVisible())
+        self.assertTrue(self.window.daily_heat_legend.isVisible())
+        self.assertEqual(self.window.intraday.x(), 0)
+        self.assertEqual(self.window.intraday.height(), 104)
+        self.assertGreater(self.window.intraday.width(), 700)
+        self.assertEqual(
+            self.window.daily_heat_legend.geometry().right(),
+            self.window.total_scroll.geometry().right(),
+        )
+        self.assertGreater(
+            self.window.daily_heat_legend.y(),
+            self.window.total_scroll.geometry().bottom(),
+        )
+        gap = self.window.total_scroll.x() - self.window.intraday.geometry().right() - 1
+        self.assertGreaterEqual(gap, 16)
+        self.assertLessEqual(gap, 32)
+
+        self.window.set_period("week")
+        APPLICATION.processEvents()
+
+        self.assertTrue(self.window.range_label.isVisible())
+        self.assertTrue(self.window.active_label.isVisible())
+        self.assertFalse(self.window.intraday.isVisible())
+        self.assertTrue(self.window.heat_legend_row.isVisible())
+        self.assertFalse(self.window.daily_heat_legend.isVisible())
+
+    def test_intraday_current_moves_without_input_and_future_slots_are_inactive(self):
+        chart = self.window.intraday
+
+        def hover(slot):
+            pos = QPointF((slot + .5) * chart.width() / 48, 30)
+            APPLICATION.sendEvent(chart, QMouseEvent(
+                QEvent.Type.MouseMove, pos, chart.mapToGlobal(pos), Qt.MouseButton.NoButton,
+                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+            ))
+
+        self.model.accept(PhysicalEvent(1, "47", True), self.today, minute="10:00")
+        self.model.accept(PhysicalEvent(2, "47", True), self.today, minute="10:30")
+        self.window.set_keyboard_layout("60")
+        with patch("qiaoqiao.ui.datetime") as clock:
+            clock.now.return_value = datetime(self.today.year, self.today.month, self.today.day, 10, 59)
+            self.window.refresh(self.model)
+            self.assertEqual(chart.current, 21)
+            self.assertEqual(chart.peak, 20)
+            self.assertEqual(chart.total, 2)
+            self.assertIn("10:00 - 10:30", chart.summary())
+            chart.setFocus()
+            QTest.keyClick(chart, Qt.Key.Key_End)
+            self.assertIn("截至当前", chart.summary())
+            hover(47)
+            self.assertIsNone(chart.selected)
+            clock.now.return_value = clock.now.return_value.replace(hour=11, minute=0)
+            self.window.refresh(self.model)
+            self.assertEqual(chart.current, 22)
+            self.assertEqual(chart.values[22], 0)
+            hover(20)
+            self.assertEqual(chart.selected, 20)
+            self.assertIn("50.0%", QToolTip.text())
+            QTest.keyClick(chart, Qt.Key.Key_Escape)
+            self.assertIn("峰值", chart.summary())
+
+    def test_intraday_history_legacy_data_and_non_daily_views(self):
+        chart = self.window.intraday
+        self.assertIn("暂无敲击记录", chart.summary())
+        yesterday = self.today - timedelta(days=1)
+        self.model.counts[yesterday.isoformat(), "1e"] = 9
+        self.window.date_edit.setDate(QDate(yesterday))
+        self.assertIsNone(chart.current)
+        self.assertIn("暂无分时数据", chart.summary())
+        self.model.accept(PhysicalEvent(1, "1e", True), yesterday, minute="23:59")
+        self.window.refresh(self.model)
+        self.assertIn("23:30 - 24:00", chart.summary())
+        self.assertEqual(chart.total, 10)
+        self.assertEqual(sum(chart.values), 1)
+        QTest.keyClick(chart, Qt.Key.Key_Home)
+        self.assertIn("无分时记录", chart.summary())
+        for period in ("week", "month", "all"):
+            self.window.set_period(period)
+            self.assertFalse(chart.isVisible())
+        self.window.tabs.setCurrentIndex(1)
+        self.window.open_day(yesterday)
+        self.assertTrue(chart.isVisible())
+        self.assertEqual(chart.peak, 47)
+        self.window.resize(1040, 570)
+        APPLICATION.processEvents()
+        self.assertEqual(chart.height(), 64)
 
     def test_tab_switch_preserves_keyboard_history_layout_and_uses_live_totals(self):
         yesterday = self.today - timedelta(days=1)
@@ -158,7 +252,7 @@ class TrendViewTests(unittest.TestCase):
         page = self.show_trends()
         self.assertEqual(page.cards[3].value.text(), "暂无")
         self.assertEqual(page.ranking.accessibleDescription(), "本周暂无记录")
-        for size in ((1260, 680), (1040, 570)):
+        for size in ((1280, 760), (1040, 570)):
             self.window.resize(*size)
             for day in (date(2026, 11, 3), date(2027, 2, 15), date(2028, 2, 29)):
                 page.set_snapshot(self.model.trends(day))

@@ -61,7 +61,25 @@ class CountingTests(unittest.TestCase):
         self.press(down=False)
         self.press()
         self.model.retry(old)
-        self.assertEqual(self.model.snapshot_dirty()[(self.day.isoformat(), "1e")], 2)
+        self.assertEqual(self.model.snapshot_dirty().daily[(self.day.isoformat(), "1e")], 2)
+
+    def test_slots_share_press_filter_and_local_day_boundaries(self):
+        down = PhysicalEvent(1, "1e", True)
+        other = PhysicalEvent(2, "1e", True)
+        tomorrow = date(2026, 10, 31)
+        self.model.accept(down, self.day, minute="09:29")
+        self.assertFalse(self.model.accept(down, self.day, minute="09:30"))
+        self.model.accept(other, self.day, minute="09:30")
+        self.model.release_all()
+        self.model.accept(down, self.day, minute="23:59")
+        self.assertFalse(self.model.accept(down, tomorrow, minute="00:00"))
+        self.model.accept(other, tomorrow, minute="00:00")
+        self.model.accept(PhysicalEvent(3, "1e", True), tomorrow, counting=False, minute="00:30")
+        slots = self.model.day_slots(self.day)
+        self.assertEqual(len(slots), 48)
+        self.assertEqual([i for i, n in enumerate(slots) if n], [18, 19, 47])
+        self.assertEqual(sum(slots), sum(self.model.totals("day", self.day).values()))
+        self.assertEqual(self.model.day_slots(tomorrow), (1,) + (0,) * 47)
 
     def test_aggregation_contains_saved_history_and_live_counts(self):
         model = CounterModel({("2026-10-29", "1e"): 3, ("2026-09-30", "1e"): 10})

@@ -2,8 +2,8 @@
 
 from calendar import monthrange
 from collections import Counter
-from dataclasses import dataclass
-from datetime import date, timedelta
+from dataclasses import dataclass, field
+from datetime import date, time, timedelta
 from typing import Literal
 
 from .achievements import Album
@@ -11,7 +11,19 @@ from .keys import PhysicalEvent
 
 Period = Literal["day", "week", "month", "all"]
 Counts = dict[tuple[str, str], int]
+IntradayCounts = dict[tuple[str, int], int]
+SLOTS_PER_DAY = 48
 MILESTONE_INTERVAL = 1000
+
+
+def half_hour(value: time) -> int:
+    return value.hour * 2 + value.minute // 30
+
+
+@dataclass
+class CountBatch:
+    daily: Counts = field(default_factory=dict)
+    intraday: IntradayCounts = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -98,11 +110,14 @@ class MilestoneTracker:
 
 
 class CounterModel:
-    def __init__(self, initial: Counts | None = None, album: Album | None = None):
+    def __init__(self, initial: Counts | None = None, album: Album | None = None,
+                 intraday: IntradayCounts | None = None):
         self.counts: Counts = dict(initial or {})
+        self.intraday: IntradayCounts = dict(intraday or {})
         self.album = album if album is not None else Album.rebuild(self.counts)
         self.pressed: set[tuple[int, str]] = set()
         self.dirty: set[tuple[str, str]] = set()
+        self._dirty_slots: set[tuple[str, int]] = set()
         self.revision = 0
 
     def accept(self, event: PhysicalEvent, day: date, *, counting: bool = True, minute: str | None = None) -> bool:
@@ -117,6 +132,11 @@ class CounterModel:
         if not counting:
             return False
         key = (day.isoformat(), event.key_id)
+        # A date-only count has no evidence for any particular half hour.
+        if minute is not None:
+            slot = (key[0], half_hour(time.fromisoformat(minute)))
+            self.intraday[slot] = self.intraday.get(slot, 0) + 1
+            self._dirty_slots.add(slot)
         self.counts[key] = self.counts.get(key, 0) + 1
         self.album.press(key[0], event.key_id, minute, self.counts)
         self.dirty.add(key)
@@ -129,30 +149,48 @@ class CounterModel:
     def release_all(self):
         self.pressed.clear()
 
-    def snapshot_dirty(self) -> Counts:
-        snapshot = {key: self.counts[key] for key in self.dirty}
+    def pending_counts(self, inflight: CountBatch) -> CountBatch:
+        return CountBatch(
+            {key: self.counts[key] for key in self.dirty | inflight.daily.keys()},
+            {key: self.intraday[key] for key in self._dirty_slots | inflight.intraday.keys()},
+        )
+
+    def snapshot_dirty(self) -> CountBatch:
+        snapshot = self.pending_counts(CountBatch())
         self.dirty.clear()
+        self._dirty_slots.clear()
         return snapshot
 
-    def retry(self, snapshot: Counts):
+    def retry(self, snapshot: CountBatch) -> None:
         # Retry current absolute totals, never an old snapshot's smaller values.
-        self.dirty.update(snapshot)
+        self.dirty.update(snapshot.daily)
+        self._dirty_slots.update(snapshot.intraday)
 
-    def restored_counts(self, start: date, end: date, replacement: Counts) -> Counts:
+    def restored_counts(self, start: date, end: date, replacement: CountBatch) -> CountBatch:
         """Prepare the post-import model before the database can commit."""
         lower, upper = start.isoformat(), end.isoformat()
-        if start > end or any(not lower <= day <= upper for day, _ in replacement):
-            raise ValueError("导入记录必须位于所选日期范围内。")
-        result = {key: value for key, value in self.counts.items() if not lower <= key[0] <= upper}
-        result.update(replacement)
-        return result
 
-    def apply_restored_counts(self, counts: Counts) -> None:
+        def replace(current, incoming):
+            if start > end or any(not lower <= day <= upper for day, _ in incoming):
+                raise ValueError("导入记录必须位于所选日期范围内。")
+            result = {key: value for key, value in current.items() if not lower <= key[0] <= upper}
+            result.update(incoming)
+            return result
+
+        return CountBatch(replace(self.counts, replacement.daily), replace(self.intraday, replacement.intraday))
+
+    def apply_restored_counts(self, counts: CountBatch) -> None:
         # Persistence has saved all pre-import dirty values and committed the
         # replacement. Keep physical held-state, but discard old dirty identities.
-        self.counts = counts
+        self.counts = counts.daily
+        self.intraday = counts.intraday
         self.dirty.clear()
+        self._dirty_slots.clear()
         self.revision += 1
+
+    def day_slots(self, day: date) -> tuple[int, ...]:
+        key = day.isoformat()
+        return tuple(self.intraday.get((key, slot), 0) for slot in range(SLOTS_PER_DAY))
 
     def totals(self, period: Period, anchor: date) -> Counter:
         start, end = date_range(period, anchor)

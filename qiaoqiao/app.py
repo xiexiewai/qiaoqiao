@@ -16,7 +16,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageBox, QStyle, QSystemTrayIcon
 
 from .achievements import BADGES, Badge
-from .backup import Backup, read_backup, write_backup
+from .backup import Backup, read_backup, select_counts, write_backup
 from .core import MILESTONE_INTERVAL, MilestoneTracker
 from .pet import PetWindow
 from .raw_input import RawInputListener
@@ -544,7 +544,9 @@ class Controller(QObject):
         # existing worker, while incoming keys continue to update the live model.
         snapshot = dict(self.model.counts)
         achievements = self.model.album.snapshot() if full else None
-        future = self.persistence.executor.submit(write_backup, path, snapshot, start, end, achievements)
+        future = self.persistence.executor.submit(
+            write_backup, path, snapshot, start, end, achievements, dict(self.model.intraday),
+        )
         self._transfer_future = future
         self._transfer_path = path
         self._transfer_kind = "export"
@@ -590,7 +592,8 @@ class Controller(QObject):
         path = self.runtime.directory / "backups" / (
             f"before-import-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:12]}.qiaoqiao.json"
         )
-        self.persistence.begin_import(start, end, totals, path, backup.achievements if full else None)
+        slots = select_counts(backup.intraday, start, end) if start else {}
+        self.persistence.begin_import(start, end, totals, path, backup.achievements if full else None, slots)
         self._transfer_path = path if start else None
         self._import_span = (start, end) if start else None
         self._transfer_kind = "import"
