@@ -110,7 +110,14 @@ class TrendViewTests(unittest.TestCase):
             self.assertEqual(chart.values[22], 0)
             hover(20)
             self.assertEqual(chart.selected, 20)
-            self.assertIn("50.0%", QToolTip.text())
+            popup = self.window.hover_popup
+            for _ in range(50):
+                if popup.isVisible():
+                    break
+                QTest.qWait(10)
+            self.assertTrue(popup.isVisible())
+            self.assertIn("10:00 - 10:30", popup.label.text())
+            self.assertIn("50.0%", popup.label.text())
             QTest.keyClick(chart, Qt.Key.Key_Escape)
             self.assertIn("峰值", chart.summary())
 

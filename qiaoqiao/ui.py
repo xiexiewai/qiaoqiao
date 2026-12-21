@@ -5,11 +5,12 @@ from datetime import date, datetime
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QDate, QEvent, QRectF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QDate, QEvent, QEasingCurve, QPropertyAnimation, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QActionGroup, QColor, QFont, QFontMetricsF, QIcon, QPainter
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QMainWindow,
-    QMenu, QScrollArea, QSizePolicy, QStyle, QTabBar, QTabWidget, QToolTip, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QDialog, QFormLayout, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+    QMainWindow, QMenu, QScrollArea, QSizePolicy, QStyle, QTabBar, QTabWidget, QToolTip, QVBoxLayout,
+    QWidget,
 )
 
 from .achievements import Badge
@@ -22,7 +23,8 @@ from .trends import IntradayBarChart, TrendPage
 from .theme import (
     BACKGROUND, BOARD, BORDER, GRID, KEY_DISABLED, KEY_IDLE, KEY_MUTED, MINT, MUTED,
     PINK, SHADOW, STYLE, HeatLegend, PixelButton, PixelDateEdit, PixelToolButton,
-    PixelTotalLabel, blend, configure_calendar, draw_icon, heat_color, key_ink, palette, pixel_shape, set_state,
+    PixelTotalLabel, HoverInfoPopup, blend, configure_calendar, draw_icon, heat_color, key_ink, palette,
+    pixel_shape, set_state,
 )
 
 SHORT_ARROW_LABELS = {"e0_48": "\u2191", "e0_50": "\u2193"}
@@ -240,6 +242,9 @@ class BackupDialog(QDialog):
 
 
 class KeyboardWidget(QWidget):
+    hover_tip = Signal(str, object)
+    hover_tip_hidden = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -271,7 +276,7 @@ class KeyboardWidget(QWidget):
         self._flashes = {key: until for key, until in self._flashes.items() if key in layout.key_ids}
         self.setAccessibleName(f"{layout.name}键盘统计图")
         self._update_minimum_size()
-        QToolTip.hideText()
+        self.hover_tip_hidden.emit()
         self.updateGeometry()
         self.update()
 
@@ -338,6 +343,7 @@ class KeyboardWidget(QWidget):
         self._feedback_timer.stop()
         self._flashes.clear()
         self.hovered = None
+        self.hover_tip_hidden.emit()
         super().hideEvent(event)
 
     def paintEvent(self, event):
@@ -429,21 +435,21 @@ class KeyboardWidget(QWidget):
                 if self.hovered != key.key_id:
                     self.hovered = key.key_id
                     self.update()
-                QToolTip.showText(
-                    event.globalPosition().toPoint(),
+                self.hover_tip.emit(
                     f"{key_name(key.key_id)}\n{self.counts.get(key.key_id, 0):,} 次"
-                    if key.key_id is not None else "Fn\n此键位不单独统计", self,
+                    if key.key_id is not None else "Fn\n此键位不单独统计",
+                    event.globalPosition().toPoint(),
                 )
                 return
         if self.hovered is not None:
             self.hovered = None
             self.update()
-        QToolTip.hideText()
+        self.hover_tip_hidden.emit()
 
     def leaveEvent(self, event):
         self.hovered = None
         self.update()
-        QToolTip.hideText()
+        self.hover_tip_hidden.emit()
 
 
 class StatsWindow(QMainWindow):
@@ -469,6 +475,12 @@ class StatsWindow(QMainWindow):
         self._trend_updated_at = float("-inf")
         self._trend_force_refresh = True
         self.settings = settings
+        self._last_tab_index = 0
+        self._page_animation = None
+        self._page_effect = None
+        self._animated_page = None
+        self._layout_overlay = None
+        self._layout_animation = None
         saved_layout = settings.value("keyboard/layout", "full") if settings is not None else "full"
         self.keyboard_layout = (
             LAYOUT_BY_ID.get(saved_layout, DEFAULT_LAYOUT) if isinstance(saved_layout, str) else DEFAULT_LAYOUT
@@ -633,6 +645,7 @@ class StatsWindow(QMainWindow):
         self.keyboard = KeyboardWidget()
         self.keyboard.set_keyboard_layout(self.keyboard_layout)
         keyboard_scroll = QScrollArea()
+        self.keyboard_scroll = keyboard_scroll
         keyboard_scroll.viewport().setObjectName("keyboardViewport")
         keyboard_scroll.setWidgetResizable(True)
         keyboard_scroll.setWidget(self.keyboard)
@@ -675,14 +688,27 @@ class StatsWindow(QMainWindow):
         self.save_label.setObjectName("muted")
         footer.addWidget(self.save_label)
         layout.addLayout(footer)
+        self.hover_popup = HoverInfoPopup(self)
+        self.keyboard.hover_tip.connect(self._show_hover_tip)
+        self.keyboard.hover_tip_hidden.connect(self._hide_hover_tip)
+        self.intraday.hover_tip.connect(self._show_hover_tip)
+        self.intraday.hover_tip_hidden.connect(self._hide_hover_tip)
+        self.trends.hover_tip.connect(self._show_hover_tip)
+        self.trends.hover_tip_hidden.connect(self._hide_hover_tip)
+        self._last_tab_index = self.tabs.currentIndex()
         self.tabs.currentChanged.connect(self._tab_changed)
         self.tabs.tabBarClicked.connect(self._album_tab_clicked)
         self._update_controls()
 
     def _tab_changed(self, index: int) -> None:
+        changed = index != self._last_tab_index
+        self._last_tab_index = index
         self.layout_button.setVisible(index == 0)
         self._trend_force_refresh = True
+        self._hide_hover_tip(animated=False)
         QToolTip.hideText()
+        if changed and self.isVisible():
+            self._animate_page(self.tabs.widget(index))
         self.view_changed.emit()
         if self.isVisible() and self.tabs.widget(index) is self.album:
             self.album_viewed.emit()
@@ -735,6 +761,10 @@ class StatsWindow(QMainWindow):
         preset = LAYOUT_BY_ID.get(layout_id, DEFAULT_LAYOUT)
         if preset == self.keyboard_layout:
             return
+        old_snapshot = None
+        if self.isVisible() and self.tabs.currentIndex() == 0:
+            self._clear_layout_overlay()
+            old_snapshot = self.keyboard_scroll.viewport().grab()
         self.keyboard_layout = preset
         self.keyboard.set_keyboard_layout(preset)
         self.layout_actions[preset.layout_id].setChecked(True)
@@ -746,7 +776,88 @@ class StatsWindow(QMainWindow):
             if self.settings.status() != QSettings.Status.NoError:
                 self.layout_button.setToolTip("布局偏好保存失败，下次启动可能需要重新选择")
         self._render_key = None
+        if old_snapshot is not None:
+            self._fade_layout_snapshot(old_snapshot)
         self.view_changed.emit()
+
+    def _show_hover_tip(self, text: str, position: QPoint) -> None:
+        if self.isVisible():
+            self.hover_popup.show_tip(text, position)
+
+    def _hide_hover_tip(self, animated: bool = True) -> None:
+        self.hover_popup.hide_tip(animated)
+
+    def _animate_page(self, page: QWidget) -> None:
+        self._clear_page_animation()
+        effect = QGraphicsOpacityEffect(page)
+        effect.setOpacity(.35)
+        page.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(170)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(.35)
+        animation.setEndValue(1.0)
+        animation.finished.connect(lambda: self._finish_page_animation(page, effect, animation))
+        self._animated_page = page
+        self._page_effect = effect
+        self._page_animation = animation
+        animation.start()
+
+    def _finish_page_animation(self, page: QWidget, effect: QGraphicsOpacityEffect,
+                               animation: QPropertyAnimation) -> None:
+        if self._page_animation is animation:
+            page.setGraphicsEffect(None)
+            animation.deleteLater()
+            self._animated_page = None
+            self._page_effect = None
+            self._page_animation = None
+
+    def _clear_page_animation(self) -> None:
+        if self._page_animation is not None:
+            self._page_animation.stop()
+        if self._animated_page is not None:
+            self._animated_page.setGraphicsEffect(None)
+        if self._page_animation is not None:
+            self._page_animation.deleteLater()
+        self._animated_page = None
+        self._page_effect = None
+        self._page_animation = None
+
+    def _fade_layout_snapshot(self, snapshot) -> None:
+        overlay = QLabel(self.keyboard_scroll.viewport())
+        overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        overlay.setPixmap(snapshot)
+        overlay.setGeometry(self.keyboard_scroll.viewport().rect())
+        effect = QGraphicsOpacityEffect(overlay)
+        effect.setOpacity(1.0)
+        overlay.setGraphicsEffect(effect)
+        overlay.show()
+        overlay.raise_()
+        animation = QPropertyAnimation(effect, b"opacity", overlay)
+        animation.setDuration(190)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(1.0)
+        animation.setEndValue(0.0)
+        animation.finished.connect(lambda: self._finish_layout_overlay(overlay, animation))
+        self._layout_overlay = overlay
+        self._layout_animation = animation
+        animation.start()
+
+    def _finish_layout_overlay(self, overlay: QLabel, animation: QPropertyAnimation) -> None:
+        if self._layout_animation is animation:
+            overlay.hide()
+            overlay.deleteLater()
+            self._layout_overlay = None
+            self._layout_animation = None
+
+    def _clear_layout_overlay(self) -> None:
+        if self._layout_animation is not None:
+            self._layout_animation.stop()
+        if self._layout_overlay is not None:
+            self._layout_overlay.hide()
+            self._layout_overlay.deleteLater()
+        self._layout_overlay = None
+        self._layout_animation = None
 
     def _arrow(self, icon, tooltip):
         button = PixelToolButton()
@@ -856,6 +967,14 @@ class StatsWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.intraday.setFixedHeight(max(64, min(104, self.height() - 656)))
+        if self._layout_overlay is not None:
+            self._layout_overlay.setGeometry(self.keyboard_scroll.viewport().rect())
+
+    def hideEvent(self, event):
+        self._hide_hover_tip(animated=False)
+        self._clear_page_animation()
+        self._clear_layout_overlay()
+        super().hideEvent(event)
 
     def restore(self):
         self._trend_force_refresh = True

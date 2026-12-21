@@ -1,9 +1,10 @@
 """Shared pixel theme for native Qt controls and the keyboard painter."""
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap, QPolygonF, QTextCharFormat
+from PySide6.QtCore import QPoint, QPointF, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPalette, QPixmap, QPolygonF, QTextCharFormat
 from PySide6.QtWidgets import (
-    QCalendarWidget, QDateEdit, QLabel, QPushButton, QStyle, QToolButton, QWidget,
+    QCalendarWidget, QDateEdit, QFrame, QGraphicsOpacityEffect, QLabel, QPushButton, QStyle,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 BACKGROUND = "#171522"
@@ -45,6 +46,10 @@ QLabel#status {{ color: {MINT}; }}
 QLabel[state="error"], QLabel#muted[state="error"], QLabel#status[state="error"] {{ color: {ERROR}; }}
 QLabel#status[state="paused"] {{ color: {PINK}; }}
 QLabel#muted[state="muted"] {{ color: {MUTED}; }}
+QFrame#hoverInfoPopup {{
+    background: #292335; border: 1px solid #A36B94; padding: 0;
+}}
+QLabel#hoverInfoText {{ color: {TEXT}; }}
 QFrame#divider {{ background: #3D324B; border: none; }}
 QTabWidget::pane {{ border: none; }}
 QTabBar::tab {{
@@ -98,6 +103,104 @@ QCalendarWidget QToolButton {{ color: {TEXT}; }}
 QCalendarWidget QSpinBox {{ background: #30283E; color: {TEXT}; }}
 QMessageBox {{ background: {BACKGROUND}; }}
 """
+
+
+class HoverInfoPopup(QFrame):
+    """A transient, mouse-transparent tooltip for data-rich hover states."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("hoverInfoPopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.label = QLabel()
+        self.label.setObjectName("hoverInfoText")
+        self.label.setWordWrap(False)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 5, 8, 5)
+        layout.addWidget(self.label)
+        self._effect = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(self._effect)
+        self._animation = QPropertyAnimation(self._effect, b"opacity", self)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._animation.finished.connect(self._animation_finished)
+        self._show_timer = QTimer(self)
+        self._show_timer.setSingleShot(True)
+        self._show_timer.setInterval(90)
+        self._show_timer.timeout.connect(self._show_pending)
+        self._pending_text = ""
+        self._pending_position = None
+        self._hiding = False
+
+    def show_tip(self, text: str, global_position: QPoint) -> None:
+        was_visible = self.isVisible()
+        was_hiding = self._hiding
+        if was_visible and not was_hiding:
+            self._animation.stop()
+            self.label.setText(text)
+            self.adjustSize()
+            self.move(self._popup_position(global_position))
+            self._effect.setOpacity(1.0)
+            return
+        self._pending_text = text
+        self._pending_position = global_position
+        self._show_timer.start()
+
+    def _show_pending(self) -> None:
+        if not self._pending_text or self._pending_position is None:
+            return
+        text = self._pending_text
+        global_position = self._pending_position
+        self._pending_text = ""
+        self._pending_position = None
+        was_visible = self.isVisible()
+        self._animation.stop()
+        self._hiding = False
+        self.label.setText(text)
+        self.adjustSize()
+        self.move(self._popup_position(global_position))
+        if not was_visible:
+            self._effect.setOpacity(0.0)
+            self.show()
+            self.raise_()
+        self._animation.setDuration(100)
+        self._animation.setStartValue(self._effect.opacity())
+        self._animation.setEndValue(1.0)
+        self._animation.start()
+
+    def hide_tip(self, animated: bool = True) -> None:
+        self._show_timer.stop()
+        self._pending_text = ""
+        self._pending_position = None
+        if not self.isVisible():
+            return
+        self._animation.stop()
+        if not animated:
+            self._hiding = False
+            self._effect.setOpacity(0.0)
+            self.hide()
+            return
+        self._hiding = True
+        self._animation.setDuration(70)
+        self._animation.setStartValue(self._effect.opacity())
+        self._animation.setEndValue(0.0)
+        self._animation.start()
+
+    def _animation_finished(self) -> None:
+        if self._hiding:
+            self._hiding = False
+            self.hide()
+
+    def _popup_position(self, global_position: QPoint) -> QPoint:
+        position = global_position + QPoint(12, 16)
+        screen = QGuiApplication.screenAt(global_position)
+        if screen is None:
+            return position
+        area = screen.availableGeometry()
+        position.setX(max(area.left(), min(position.x(), area.right() - self.width() + 1)))
+        position.setY(max(area.top(), min(position.y(), area.bottom() - self.height() + 1)))
+        return position
 
 
 def palette() -> QPalette:

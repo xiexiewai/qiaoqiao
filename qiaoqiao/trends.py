@@ -6,7 +6,7 @@ from datetime import date
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QLabel, QScrollArea, QSizePolicy, QToolTip, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .core import SLOTS_PER_DAY, DailyTotal, TrendSnapshot
@@ -35,6 +35,9 @@ def day_tooltip(item: DailyTotal, today: date) -> str:
 class IntradayBarChart(QWidget):
     """A single day's local half hours, independent of the displayed keyboard."""
 
+    hover_tip = Signal(str, object)
+    hover_tip_hidden = Signal()
+
     def __init__(self):
         super().__init__()
         self.setFixedHeight(80)
@@ -57,7 +60,7 @@ class IntradayBarChart(QWidget):
         self.peak = values.index(max(observed)) if any(observed) else None
         self.setAccessibleName("今日敲击分布" if current is not None else "当日敲击分布")
         self.setAccessibleDescription(self.summary())
-        if self.selected is not None and QToolTip.isVisible():
+        if self.selected is not None:
             self._show_tip(self.selected)
         self.update()
 
@@ -85,7 +88,7 @@ class IntradayBarChart(QWidget):
             return
         self.selected = slot
         if slot is None:
-            QToolTip.hideText()
+            self.hover_tip_hidden.emit()
         else:
             self._show_tip(slot)
         self.update()
@@ -96,7 +99,7 @@ class IntradayBarChart(QWidget):
             tip += f"\n全天占比  {self.values[slot] / self.total:.1%}"
         point = self.rect().center()
         point.setX(round((slot + .5) * self.width() / SLOTS_PER_DAY))
-        QToolTip.showText(self.mapToGlobal(point), tip, self)
+        self.hover_tip.emit(tip, self.mapToGlobal(point))
 
     def _hover(self, pos: QPointF) -> None:
         slot = int(pos.x() * SLOTS_PER_DAY / self.width())
@@ -213,6 +216,9 @@ class SummaryCard(QFrame):
 
 
 class Chart(QWidget):
+    hover_tip = Signal(str, object)
+    hover_tip_hidden = Signal()
+
     def __init__(self, title: str, parent=None):
         super().__init__(parent)
         self.title = title
@@ -223,7 +229,7 @@ class Chart(QWidget):
 
     def set_snapshot(self, snapshot: TrendSnapshot) -> None:
         self.snapshot = snapshot
-        QToolTip.hideText()
+        self.hover_tip_hidden.emit()
         self.update()
 
     def painter(self, subtitle: str) -> QPainter:
@@ -239,7 +245,7 @@ class Chart(QWidget):
         return painter
 
     def leaveEvent(self, event):
-        QToolTip.hideText()
+        self.hover_tip_hidden.emit()
         super().leaveEvent(event)
 
 
@@ -270,11 +276,12 @@ class DateChart(Chart):
                 self.hovered_day = item.day
                 self.setCursor(Qt.CursorShape.PointingHandCursor if item.day <= self.snapshot.today
                                else Qt.CursorShape.ArrowCursor)
-                QToolTip.showText(event.globalPosition().toPoint(), day_tooltip(item, self.snapshot.today), self)
+                self.hover_tip.emit(day_tooltip(item, self.snapshot.today),
+                                    event.globalPosition().toPoint())
                 break
         else:
             self.unsetCursor()
-            QToolTip.hideText()
+            self.hover_tip_hidden.emit()
         self.update()
 
     def mousePressEvent(self, event):
@@ -308,8 +315,8 @@ class DateChart(Chart):
         self.update()
         for item, rect in self.date_rects():
             if item.day == self.focused_day:
-                QToolTip.showText(self.mapToGlobal(rect.center().toPoint()),
-                                  day_tooltip(item, self.snapshot.today), self)
+                self.hover_tip.emit(day_tooltip(item, self.snapshot.today),
+                                    self.mapToGlobal(rect.center().toPoint()))
                 break
 
     def leaveEvent(self, event):
@@ -323,7 +330,7 @@ class DateChart(Chart):
 
     def focusOutEvent(self, event):
         self.update()
-        QToolTip.hideText()
+        self.hover_tip_hidden.emit()
         super().focusOutEvent(event)
 
 
@@ -466,10 +473,12 @@ class KeyRankingChart(Chart):
     def mouseMoveEvent(self, event):
         for (key, count), rect in zip(self.snapshot.top_keys if self.snapshot else (), self.row_rects()):
             if rect.contains(event.position()):
-                QToolTip.showText(event.globalPosition().toPoint(),
-                                  f"{key_name(key)}\n{count:,} 次\n占本周 {count / self.snapshot.week_total:.1%}", self)
+                self.hover_tip.emit(
+                    f"{key_name(key)}\n{count:,} 次\n占本周 {count / self.snapshot.week_total:.1%}",
+                    event.globalPosition().toPoint(),
+                )
                 return
-        QToolTip.hideText()
+        self.hover_tip_hidden.emit()
 
 
 class MonthHeatmap(DateChart):
@@ -538,6 +547,8 @@ class MonthHeatmap(DateChart):
 
 class TrendPage(QScrollArea):
     day_activated = Signal(object)
+    hover_tip = Signal(str, object)
+    hover_tip_hidden = Signal()
 
     def __init__(self):
         super().__init__()
@@ -572,6 +583,9 @@ class TrendPage(QScrollArea):
         layout.addLayout(charts, 1)
         self.line.day_activated.connect(self.day_activated)
         self.month.day_activated.connect(self.day_activated)
+        for chart in (self.line, self.ranking, self.month):
+            chart.hover_tip.connect(self.hover_tip)
+            chart.hover_tip_hidden.connect(self.hover_tip_hidden)
         self.snapshot: TrendSnapshot | None = None
 
     def set_snapshot(self, snapshot: TrendSnapshot) -> None:
