@@ -171,6 +171,53 @@ class TrendViewTests(unittest.TestCase):
         self.assertEqual(page.cards[0].value.text(), "2")
         self.assertEqual(self.model.dirty, {(self.today.isoformat(), "47")})
 
+    def test_keyboard_base_survives_tab_fades_but_updates_after_background_input(self):
+        keyboard = self.window.keyboard
+        keyboard.grab()
+        with patch.object(keyboard, "_paint_base", wraps=keyboard._paint_base) as render:
+            for tab in (1, 2):
+                self.window.tabs.setCurrentIndex(tab)
+                self.window.tabs.setCurrentIndex(0)
+                animation = self.window._page_animation
+                animation.setCurrentTime(animation.duration() // 2)
+                keyboard.grab()
+                animation.setCurrentTime(animation.duration())
+                keyboard.grab()
+            render.assert_not_called()
+
+            self.window.tabs.setCurrentIndex(1)
+            self.tap()
+            self.window.tabs.setCurrentIndex(0)
+            keyboard.grab()
+            keyboard.grab()
+            render.assert_called_once()
+            self.assertEqual(keyboard.counts["1e"], 1)
+
+            self.window.open_day(self.today - timedelta(days=1))
+            keyboard.grab()
+            self.assertEqual(render.call_count, 2)
+            self.assertFalse(keyboard.counts)
+
+    def test_hover_motion_does_not_finish_fade_in_or_restart_fade_out(self):
+        popup = self.window.hover_popup
+        point = self.window.mapToGlobal(self.window.rect().center())
+        popup.show_tip("A", point)
+        popup._show_pending()
+        animation = popup._animation
+        animation.setCurrentTime(animation.duration() // 2)
+        opacity = popup._effect.opacity()
+        self.assertLess(opacity, 1)
+        popup.show_tip("B", point)
+        self.assertEqual(popup.label.text(), "B")
+        self.assertEqual(popup._effect.opacity(), opacity)
+        animation.setCurrentTime(animation.duration())
+        popup.hide_tip()
+        animation.setCurrentTime(animation.duration() // 2)
+        popup.hide_tip()
+        self.assertEqual(animation.currentTime(), animation.duration() // 2)
+        animation.setCurrentTime(animation.duration())
+        self.assertFalse(popup.isVisible())
+
     def test_refresh_is_cached_throttled_and_skipped_when_hidden(self):
         with patch.object(self.model, "trends", wraps=self.model.trends) as aggregate:
             with patch("qiaoqiao.ui.monotonic", return_value=100) as clock:

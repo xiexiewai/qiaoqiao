@@ -5,8 +5,8 @@ from datetime import date, datetime
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QPoint, QDate, QEvent, QEasingCurve, QPropertyAnimation, QRectF, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QActionGroup, QColor, QFont, QFontMetricsF, QIcon, QPainter
+from PySide6.QtCore import QPoint, QDate, QEvent, QEasingCurve, QPropertyAnimation, QRect, QRectF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QActionGroup, QColor, QFont, QFontMetricsF, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QFormLayout, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
     QMainWindow, QMenu, QScrollArea, QSizePolicy, QStyle, QTabBar, QTabWidget, QToolTip, QVBoxLayout,
@@ -244,6 +244,8 @@ class BackupDialog(QDialog):
 class KeyboardWidget(QWidget):
     hover_tip = Signal(str, object)
     hover_tip_hidden = Signal()
+    # Limit the retained 32-bit image to 32 MiB, even for large scrollable layouts.
+    MAX_CACHE_PIXELS = 8 * 1024 * 1024
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -272,6 +274,7 @@ class KeyboardWidget(QWidget):
 
     def set_keyboard_layout(self, layout):
         self.keyboard_layout = layout
+        self._base_pixmap = QPixmap()
         self.hovered = None
         self._flashes = {key: until for key, until in self._flashes.items() if key in layout.key_ids}
         self.setAccessibleName(f"{layout.name}键盘统计图")
@@ -312,10 +315,12 @@ class KeyboardWidget(QWidget):
 
     def set_counts(self, counts, pressed):
         if self.counts != counts or self.pressed != pressed:
-            changed = self.counts != counts
+            visible_changed = any(self.counts.get(key, 0) != counts.get(key, 0)
+                                  for key in self.keyboard_layout.key_ids)
             self.counts = dict(counts)
             self.pressed = set(pressed)
-            if changed:
+            if visible_changed:
+                self._base_pixmap = QPixmap()
                 self._update_minimum_size()
             self.update()
 
@@ -347,15 +352,33 @@ class KeyboardWidget(QWidget):
         super().hideEvent(event)
 
     def paintEvent(self, event):
+        dpr = self.devicePixelRatioF()
+        size = self.size() * dpr
+        if self._base_pixmap.size() != size or self._base_pixmap.devicePixelRatioF() != dpr:
+            fits = size.width() * size.height() <= self.MAX_CACHE_PIXELS
+            self._base_pixmap = QPixmap(size) if fits else QPixmap()
+            if not self._base_pixmap.isNull():
+                self._base_pixmap.setDevicePixelRatio(dpr)
+                base = QPainter(self._base_pixmap)
+                self._paint_base(base, self.rect())
+                base.end()
+
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        if self._base_pixmap.isNull():
+            self._paint_base(painter, event.rect().intersected(self.rect()))
+        else:
+            painter.drawPixmap(0, 0, self._base_pixmap)
+        if self.pressed or self._flashes or self.hovered is not None:
+            self._paint_keys(painter, feedback=True)
+        painter.end()
+
+    def _paint_base(self, painter: QPainter, visible: QRect) -> None:
         painter.fillRect(self.rect(), QColor(BACKGROUND))
         board = QRectF(self.rect()).adjusted(0, 0, -1, -1)
         pixel_shape(painter, board, "#43364E", 6)
         pixel_shape(painter, board.adjusted(1, 1, -1, -1), BOARD, 5)
         # Clip the static grid to the damaged area, especially on wide,
         # horizontally scrolled keyboards containing unusually large counts.
-        visible = event.rect().intersected(self.rect())
         for x in range(max(16, visible.left() // 16 * 16), min(self.width() - 8, visible.right()) + 1, 16):
             for y in range(max(16, visible.top() // 16 * 16), min(self.height() - 8, visible.bottom()) + 1, 16):
                 painter.fillRect(QRectF(x, y, 1, 1), QColor(GRID))
@@ -363,8 +386,16 @@ class KeyboardWidget(QWidget):
                      (self.width() - 10, self.height() - 9)):
             painter.fillRect(QRectF(x, y, 5, 2), QColor("#A36B94"))
             painter.fillRect(QRectF(x, y, 2, 5), QColor("#A36B94"))
+        self._paint_keys(painter, feedback=False)
+
+    def _paint_keys(self, painter: QPainter, *, feedback: bool) -> None:
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         maximum = self.heat_maximum()
         for key, rect in self.key_rects():
+            pressed = feedback and (key.key_id in self.pressed or key.key_id in self._flashes)
+            hovered = feedback and key.key_id is not None and key.key_id == self.hovered
+            if feedback and not (pressed or hovered):
+                continue
             count = self.counts.get(key.key_id, 0)
             if key.key_id is None:
                 fill = QColor(KEY_DISABLED)
@@ -373,11 +404,10 @@ class KeyboardWidget(QWidget):
                 fill = heat_color(ratio)
             else:
                 fill = QColor(KEY_IDLE)
-            pressed = key.key_id in self.pressed or key.key_id in self._flashes
             # The outline and face displacement fit within the key's reserved
             # gap, including the two half-height laptop arrows.
             pixel_shape(painter, rect.translated(0, 3), SHADOW, 3)
-            edge = MINT if pressed else PINK if key.key_id == self.hovered and key.key_id else (
+            edge = MINT if pressed else PINK if hovered else (
                 blend(fill, "#FFFFFF", .19) if count else BORDER
             )
             pixel_shape(painter, rect, edge, 3)
@@ -427,7 +457,6 @@ class KeyboardWidget(QWidget):
             if key.key_id in ("21", "24"):
                 painter.fillRect(QRectF(face.center().x() - 4, face.bottom() - 1, 8, 1),
                                  blend(fill, ink, .3))
-        painter.end()
 
     def mouseMoveEvent(self, event):
         for key, rect in self.key_rects():
@@ -708,6 +737,7 @@ class StatsWindow(QMainWindow):
         self._hide_hover_tip(animated=False)
         QToolTip.hideText()
         if changed and self.isVisible():
+            self._clear_layout_overlay()
             self._animate_page(self.tabs.widget(index))
         self.view_changed.emit()
         if self.isVisible() and self.tabs.widget(index) is self.album:
@@ -793,8 +823,8 @@ class StatsWindow(QMainWindow):
         effect.setOpacity(.35)
         page.setGraphicsEffect(effect)
         animation = QPropertyAnimation(effect, b"opacity", self)
-        animation.setDuration(170)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setDuration(280)
+        animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
         animation.setStartValue(.35)
         animation.setEndValue(1.0)
         animation.finished.connect(lambda: self._finish_page_animation(page, effect, animation))
@@ -834,7 +864,7 @@ class StatsWindow(QMainWindow):
         overlay.show()
         overlay.raise_()
         animation = QPropertyAnimation(effect, b"opacity", overlay)
-        animation.setDuration(190)
+        animation.setDuration(300)
         animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         animation.setStartValue(1.0)
         animation.setEndValue(0.0)

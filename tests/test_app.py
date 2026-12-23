@@ -15,7 +15,7 @@ from qiaoqiao.keys import PhysicalEvent
 from qiaoqiao.layouts import LAYOUTS
 from qiaoqiao.runtime import Runtime
 from qiaoqiao.storage import Database
-from qiaoqiao.theme import ERROR, KEY_IDLE, MINT, MUTED, heat_color
+from qiaoqiao.theme import ERROR, KEY_IDLE, MINT, MUTED, PINK, heat_color
 from qiaoqiao.ui import SHORT_ARROW_LABELS, StatsWindow
 
 
@@ -486,6 +486,25 @@ class AppTests(unittest.TestCase):
                         text_width += metrics.horizontalAdvance(SHORT_ARROW_LABELS[key.key_id]) + 10
                         self.assertLessEqual(metrics.height(), rect.height())
                     self.assertLessEqual(text_width, rect.width() - 10)
+
+    def test_keyboard_cache_excludes_pressed_and_hover_feedback(self):
+        keyboard = self.controller.window.keyboard
+        rect = next(rect for key, rect in keyboard.key_rects() if key.key_id == "1e")
+
+        def outline():
+            image = keyboard.grab().toImage()
+            dpr = image.devicePixelRatio()
+            return image.pixelColor(round(rect.center().x() * dpr), round((rect.top() + 1) * dpr)).name()
+
+        keyboard.hovered = "1e"
+        keyboard.set_counts({"1e": 5}, {"1e"})
+        self.assertEqual(outline(), MINT.lower())
+        with patch.object(keyboard, "_paint_base", wraps=keyboard._paint_base) as render:
+            keyboard.set_counts({"1e": 5}, set())
+            self.assertEqual(outline(), PINK.lower())
+            keyboard.hovered = None
+            self.assertNotIn(outline(), (MINT.lower(), PINK.lower()))
+            render.assert_not_called()
 
     def test_fast_tap_feedback_expires_without_changing_count_or_heat(self):
         self.controller.timer.stop()

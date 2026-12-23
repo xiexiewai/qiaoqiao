@@ -134,14 +134,10 @@ class HoverInfoPopup(QFrame):
         self._hiding = False
 
     def show_tip(self, text: str, global_position: QPoint) -> None:
-        was_visible = self.isVisible()
-        was_hiding = self._hiding
-        if was_visible and not was_hiding:
-            self._animation.stop()
+        if self.isVisible() and not self._hiding:
             self.label.setText(text)
             self.adjustSize()
             self.move(self._popup_position(global_position))
-            self._effect.setOpacity(1.0)
             return
         self._pending_text = text
         self._pending_position = global_position
@@ -164,7 +160,7 @@ class HoverInfoPopup(QFrame):
             self._effect.setOpacity(0.0)
             self.show()
             self.raise_()
-        self._animation.setDuration(100)
+        self._animation.setDuration(160)
         self._animation.setStartValue(self._effect.opacity())
         self._animation.setEndValue(1.0)
         self._animation.start()
@@ -173,7 +169,7 @@ class HoverInfoPopup(QFrame):
         self._show_timer.stop()
         self._pending_text = ""
         self._pending_position = None
-        if not self.isVisible():
+        if not self.isVisible() or (animated and self._hiding):
             return
         self._animation.stop()
         if not animated:
@@ -182,7 +178,7 @@ class HoverInfoPopup(QFrame):
             self.hide()
             return
         self._hiding = True
-        self._animation.setDuration(70)
+        self._animation.setDuration(120)
         self._animation.setStartValue(self._effect.opacity())
         self._animation.setEndValue(0.0)
         self._animation.start()
