@@ -12,6 +12,16 @@ from tools.build_release import ROOT, isolated_environment, source_files
 
 
 class BuildEnvironmentTests(unittest.TestCase):
+    def test_monthly_report_assets_appear_once_in_source_snapshot(self):
+        assets = ROOT / "assets" / "monthly_review"
+        files = source_files()
+        for name in ("template.html", "report.css", "report.js", "night.png"):
+            with self.subTest(name=name):
+                self.assertEqual(files.count(assets / name), 1)
+        for path in files:
+            if path.suffix in {".html", ".css", ".js"}:
+                self.assertEqual(path.parent, assets)
+
     def test_pet_atlas_and_manifest_are_in_source_snapshot(self):
         self.assertIn(ROOT / "assets" / "pet" / "qiaoqiao-v2" / "atlas.png", source_files())
         self.assertIn(ROOT / "assets" / "pet" / "qiaoqiao-v2" / "atlas.json", source_files())

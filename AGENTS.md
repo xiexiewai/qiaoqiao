@@ -64,6 +64,8 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 | `qiaoqiao/album_view.py` | 每页三列两行的邮票纪念册和只读详情，资源位于 `assets/achievements/` |
 | `qiaoqiao/storage.py` | 数据库结构、事务、批量保存和失败恢复 |
 | `qiaoqiao/backup.py` | 备份格式、范围筛选、严格校验和原子文件写入，不依赖 Qt |
+| `qiaoqiao/monthly_review.py` | 月报开放时间、自然月统计、趣味称号和说明，不依赖 Qt |
+| `qiaoqiao/monthly_report.py` | 从统计快照和当前布局生成独立离线 HTML，模板及场景位于 `assets/monthly_review/` |
 | `qiaoqiao/raw_input.py` | Windows 原生消息、输入解析、设备和会话事件 |
 | `qiaoqiao/theme.py` | 共享调色板、QSS、像素绘制方法及保留原生交互的主题控件 |
 | `qiaoqiao/ui.py` | 窗口与 tab 布局、键盘绘制、短暂敲击反馈、日期和布局交互、趋势刷新协调、备份范围及导入预览 |
@@ -127,6 +129,13 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 - 未来日期不参与总数、排行或最高值且不可跳转。排行并列按物理键 ID 排序，单日最高并列显示最早日。
 - 日历热度复用 `heat_color()` 及对数归一化；零次、无记录、未来日期独立呈现。
 - 点击折线日期或日历格切换到指定日的键盘热区，保留布局；支持悬停完整数据及键盘选日。
+
+### 月度回顾
+
+- 主窗口常显入口，按本地时间每月 1 至 5 日可重复导出上一个完整自然月。确认保存时重新校验日期和月份，不补导。
+- 月报缺失日按零次参与日均和星期日均，趋势视图仍区分历史无记录。空月不生成虚假峰值、排行或称号。
+- 快照含未保存计数，热区采用当前布局。总次数和前五名包括布局外按键，分时缺失不补算、不生成时段称号。
+- 与导入导出互斥，后台生成时继续计数。只生成用户选定的单个离线 HTML，不上传、不自动打开或写入统计库。
 
 ### 数据备份与导入
 
@@ -271,6 +280,7 @@ git diff --check
 | --- | --- |
 | 计数 / 映射 / 日期 | `test_core.py`：长按、多设备、跨天、左右键、小键盘、特殊键 |
 | 趋势 | `test_core.py` + `test_trends.py` + `test_app.py`：时间边界、缺失日、排行、图表交互、刷新节流、托盘及保存恢复 |
+| 月度回顾 | `test_monthly*.py` 和 `test_build_release.py`，覆盖开放期、空月、分时缺失、当前布局、离线生成、失败恢复和资源收集 |
 | 持久化 | `test_storage.py`：事务回滚、幂等、失败后最新值重试、退出前刷盘 |
 | 数据备份 / 导入 | `test_backup.py` + `test_storage.py` + `test_backup_app.py`：格式校验、日期覆盖、空范围清除、自动备份与恢复、旧保存隔离、失败恢复、界面确认和退出协调 |
 | 纪念册 / 换机 | `test_achievements.py`、`test_backup.py` 和 `test_backup_app.py`：授予精度、迁移回滚、跨日、直接恢复或重建进度、永久徽章合并与详情交互 |

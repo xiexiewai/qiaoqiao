@@ -296,7 +296,7 @@ def draw_icon(painter: QPainter, rect: QRectF, icon: QIcon, ink: str | QColor) -
     painter.drawPixmap(rect.toRect(), pixmap)
 
 
-def _paint_pixel_icon(painter: QPainter, name: str, ink: str) -> None:
+def paint_pixel_icon(painter: QPainter, name: str, ink: str) -> None:
     """Draw on a 16 × 16 grid. Keep cutouts transparent when buttons tint the mask."""
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
     painter.setPen(Qt.PenStyle.NoPen)
@@ -496,7 +496,7 @@ def pixel_icon_pixmap(name: str, ink: str, size: int = 16, device_pixel_ratio: f
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.scale(size / 16, size / 16)
-    _paint_pixel_icon(painter, name, ink)
+    paint_pixel_icon(painter, name, ink)
     painter.end()
     return pixmap
 
@@ -599,7 +599,8 @@ def paint_button(widget: QPushButton | QToolButton) -> None:
     painter = QPainter(widget)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     rect = control_face(painter, widget, widget.isDown(), widget.isChecked())
-    ink = "#796F86" if not widget.isEnabled() else PINK if widget.isChecked() else TEXT
+    normal = MINT if widget.objectName() == "monthlyReview" else TEXT
+    ink = "#796F86" if not widget.isEnabled() else PINK if widget.isChecked() else normal
     content = rect.adjusted(10, 0, -10, 0)
     if widget.menu() is not None:
         draw_icon(painter, QRectF(rect.right() - 23, rect.center().y() - 6, 12, 12),

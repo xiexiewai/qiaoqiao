@@ -38,6 +38,9 @@ def source_files():
         ("assets", "*.json"),
     ):
         files.extend((ROOT / folder).rglob(pattern))
+    # The recursive PNG rule above already includes the monthly scene.
+    for pattern in ("*.html", "*.css", "*.js"):
+        files.extend((ROOT / "assets" / "monthly_review").glob(pattern))
     files.extend(path for path in (ROOT / "tools").iterdir() if path.suffix in (".py", ".ps1", ".txt"))
     return sorted(files)
 

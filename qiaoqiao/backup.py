@@ -306,10 +306,14 @@ def write_backup(path: Path, counts: Counts, start: date | None, end: date | Non
     raw = (json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError("备份文件超过 64 MiB，请按更小日期范围导出。范围备份仅含统计。")
+    return write_atomic(path, raw)
+
+
+def write_atomic(path: Path, raw: bytes) -> Path:
+    """Publish a complete backup or report without truncating an existing file on failure."""
     path = Path(path)
     temporary = None
     try:
-        # Same-directory replacement leaves an existing backup intact on failure.
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".qiaoqiao-", suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(raw)

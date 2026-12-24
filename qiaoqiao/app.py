@@ -10,14 +10,16 @@ from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
-from PySide6.QtCore import QLockFile, QObject, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QFont
+from PySide6.QtCore import QLockFile, QObject, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QSystemTrayIcon
 
 from .achievements import BADGES, Badge
 from .backup import Backup, read_backup, select_counts, write_backup
 from .core import MILESTONE_INTERVAL, MilestoneTracker
+from .monthly_report import write_report
+from .monthly_review import review_month
 from .pet import PetWindow
 from .raw_input import RawInputListener
 from .runtime import Runtime, parse_runtime
@@ -161,6 +163,7 @@ class Controller(QObject):
         self.window.view_changed.connect(self.refresh)
         self.window.hidden_to_tray.connect(self._hidden)
         self._data_flow = False
+        self._actions_day: date | None = None
         self._data_dialog: QDialog | None = None
         self._transfer_kind: str | None = None
         self._transfer_future: Future | None = None
@@ -170,6 +173,7 @@ class Controller(QObject):
         self.import_action = QAction(pixel_icon("import"), "导入数据…", self)
         self.export_action.triggered.connect(self.export_data)
         self.import_action.triggered.connect(self.import_data)
+        self.window.monthly_button.clicked.connect(self.export_monthly_review)
         self.window.data_menu.addActions([self.export_action, self.import_action])
         self.tray = QSystemTrayIcon(application_icon(), self)
         self.menu = PixelMenu()
@@ -441,6 +445,8 @@ class Controller(QObject):
 
     def refresh(self):
         self.window.refresh(self.model)
+        if self._actions_day != datetime.now().date():
+            self._update_data_actions()
         if self.persistence.import_future is not None:
             state, icon, style = "导入中，统计暂停", "paused", "paused"
         elif self.listener is None:
@@ -460,6 +466,7 @@ class Controller(QObject):
             saved, icon = {
                 "read": ("正在校验备份", "data"),
                 "export": ("正在导出数据", "export"),
+                "monthly": ("正在生成月度回顾", "month"),
                 "import": ("正在备份并覆盖数据", "import"),
             }[self._transfer_kind]
         elif self.persistence.error:
@@ -478,6 +485,18 @@ class Controller(QObject):
         self.export_action.setEnabled(available)
         self.import_action.setEnabled(available)
         self.exit_action.setEnabled(self._transfer_kind is None)
+        self._actions_day = datetime.now().date()
+        month = review_month(self._actions_day)
+        self.window.monthly_button.setEnabled(available and month is not None)
+        if self._transfer_kind == "monthly":
+            tip = "正在生成月度回顾"
+        elif not available:
+            tip = "请等待当前数据操作完成"
+        elif month is None:
+            tip = "每月1日至5日可生成上月回顾"
+        else:
+            tip = f"生成{month.year}年{month.month}月的敲击回顾"
+        self.window.monthly_button.setToolTip(tip)
 
     def _end_data_flow(self) -> None:
         self._data_flow = False
@@ -498,7 +517,7 @@ class Controller(QObject):
                 else:
                     accepted(dialog)
             except Exception as error:
-                LOGGER.exception("Backup dialog failed")
+                LOGGER.exception("Data dialog failed")
                 self._end_data_flow()
                 self._show_error("数据操作失败", str(error))
             finally:
@@ -506,6 +525,47 @@ class Controller(QObject):
 
         dialog.finished.connect(finished)
         dialog.open()
+
+    def export_monthly_review(self) -> None:
+        if self._data_flow or self.closed or self.exiting:
+            return
+        month = review_month(datetime.now().date())
+        if month is None:
+            self._update_data_actions()
+            self._show_error("月度回顾暂未开放", "每月1日至5日可生成上月回顾。")
+            return
+        self._data_flow = True
+        self._update_data_actions()
+        dialog = QFileDialog(self.window, "保存月度回顾")
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setFileMode(QFileDialog.FileMode.AnyFile)
+        dialog.setNameFilter("月度回顾 (*.html)")
+        dialog.setDefaultSuffix("html")
+        dialog.selectFile(f"敲敲-月度回顾-{month.year}年{month.month}月.html")
+        self._open_data_dialog(
+            dialog, lambda chosen: self.start_monthly_review(Path(chosen.selectedFiles()[0]), month),
+        )
+
+    def start_monthly_review(self, path: Path, month: date) -> None:
+        if self._data_dialog is not None or self._transfer_kind is not None or self.closed or self.exiting:
+            raise RuntimeError("已有数据操作正在执行。")
+        # The file picker may have stayed open past midnight or a local clock change.
+        now = datetime.now()
+        if month != review_month(now.date()):
+            self._end_data_flow()
+            self._show_error("月度回顾已过期", "所选月份已无法生成。每月1日至5日可生成上月回顾。")
+            return
+        if path.suffix.lower() != ".html":
+            raise ValueError("月度回顾文件名必须以 .html 结尾。")
+        self._transfer_future = self.persistence.executor.submit(
+            write_report, path, month, dict(self.model.counts), dict(self.model.intraday),
+            self.window.keyboard_layout, now,
+        )
+        self._transfer_path = path
+        self._transfer_kind = "monthly"
+        self._data_flow = True
+        self._update_data_actions()
+        self.refresh()
 
     def export_data(self) -> None:
         if self._data_flow or self.closed or self.exiting:
@@ -619,7 +679,9 @@ class Controller(QObject):
         except Exception as error:
             LOGGER.exception("Data %s failed", kind)
             self._end_data_flow()
-            if notify:
+            if notify and kind == "monthly":
+                self._show_error("生成月度回顾失败", f"{error}\n\n请检查保存位置、磁盘空间和文件权限后重试。")
+            elif notify:
                 self._show_error(
                     "数据操作失败",
                     f"{error}\n\n" + (
@@ -650,7 +712,34 @@ class Controller(QObject):
                     self._show_result("导入完成", message)
                 elif kind == "export":
                     self._show_result("导出完成", f"备份已保存：\n{self._transfer_path}")
+                elif kind == "monthly":
+                    self._show_monthly_result(self._transfer_path)
         self.refresh()
+
+    def _show_monthly_result(self, path: Path) -> None:
+        box = QMessageBox(self.window)
+        box.setWindowTitle("月度回顾")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"月度档案已生成！\n{path}")
+        report = box.addButton("打开报告", QMessageBox.ButtonRole.ActionRole)
+        folder = box.addButton("打开文件夹", QMessageBox.ButtonRole.ActionRole)
+        done = box.addButton("完成", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(done)
+        box.setEscapeButton(done)
+        self._dialogs.append(box)
+
+        def finished(result):
+            self._dialogs.remove(box)
+            clicked = box.clickedButton()
+            box.deleteLater()
+            if clicked in (report, folder) and not self.closed and not self.exiting:
+                target = path if clicked is report else path.parent
+                if not target.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
+                    self._show_error("无法打开", f"请手动打开以下位置：\n{target}")
+
+        box.finished.connect(finished)
+        box.open()
 
     def _show_result(self, title: str, message: str) -> None:
         box = QMessageBox(QMessageBox.Icon.Information, title, message, QMessageBox.StandardButton.Ok, self.window)

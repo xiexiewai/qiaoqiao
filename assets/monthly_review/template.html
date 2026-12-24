@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>敲敲月度档案 · $period</title>
+  <link rel="icon" type="image/png" href="$logo">
+  <style>$style</style>
+</head>
+<body>
+<main>
+  <header class="mast">
+    <div><img src="$logo" width="52" height="52" alt=""><b>敲敲</b><span>月度档案</span></div>
+    <time>$date_range</time>
+  </header>
+  <section class="hero">
+    <div>
+      <h1>${month_name}回顾</h1>
+      <div class="total">$digits<span>次敲击</span></div>
+      <div class="change">$comparison</div>
+    </div>
+    <svg viewBox="0 0 640 248" role="img" aria-label="敲敲与夜空下的钢琴，$headline">
+      <image width="640" height="248" href="$night"/>
+      <image x="274" y="49" width="192" height="192" href="$pet"/>
+      <path fill="#0D0C14" d="M271 10H469V16H475V50H469V56H271V50H265V16H271Z"/>
+      <path fill="#FFE9CC" d="M271 6H469V12H475V46H469V52H377V56H371V62H363V56H357V52H271V46H265V12H271Z"/>
+      <path fill="#2C223B" d="M272 10H468V13H471V45H468V48H371V53H363V48H272V45H269V13H272Z"/>
+      <text x="370" y="36" fill="#FFE6B5" text-anchor="middle" font-size="$headline_size" font-weight="bold">$headline</text>
+      <path fill="#97E4C2" d="M254 116h7v-17h9v4h4v6h-4v-6h-5v20h-11Z"/>
+      <path fill="#E59AAC" d="M468 85h7v-17h9v4h4v6h-4v-6h-5v20h-11Z"/>
+      <path fill="#FFE6B5" d="M478 111h4v4h4v4h-4v4h-4v-4h-4v-4h4Z M289 77h4v4h4v4h-4v4h-4v-4h-4v-4h4Z"/>
+    </svg>
+  </section>
+  <section class="stats" aria-label="月度摘要">$stats</section>
+  $content
+  <footer><span>$coverage</span><time>生成于 $generated</time></footer>
+</main>
+<div id="info" role="tooltip" hidden><strong></strong><span></span><small>已固定，单击空白处或按 Esc 取消</small></div>
+<script>$script</script>
+</body>
+</html>
