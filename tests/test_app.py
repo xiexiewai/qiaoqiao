@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QDate, QPoint, QSettings, Qt, QTimer
+from PySide6.QtCore import QDate, QPoint, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QScrollArea, QSystemTrayIcon
@@ -15,7 +15,10 @@ from qiaoqiao.keys import PhysicalEvent
 from qiaoqiao.layouts import LAYOUTS
 from qiaoqiao.runtime import Runtime
 from qiaoqiao.storage import Database
-from qiaoqiao.theme import ERROR, KEY_IDLE, MINT, MUTED, PINK, heat_color
+from qiaoqiao.theme import (
+    ERROR, ICON_NAMES, KEY_IDLE, MINT, MUTED, PINK, TEXT, PixelStatusLabel,
+    heat_color, pixel_icon, pixel_icon_pixmap,
+)
 from qiaoqiao.ui import SHORT_ARROW_LABELS, StatsWindow
 
 
@@ -570,6 +573,78 @@ class AppTests(unittest.TestCase):
         self.assertFalse(window.today_button.isEnabled())
         self.assertTrue(window.layout_button.isEnabled())
 
+    def test_pixel_icons_follow_tab_and_button_states_and_keep_accessible_labels(self):
+        window = self.controller.window
+        self.assertEqual(
+            [window.tabs.tabText(index) for index in range(window.tabs.count())],
+            ["键盘热区", "趋势视图", "成就纪念册"],
+        )
+        self.assertTrue(all(not window.tabs.tabIcon(index).isNull() for index in range(3)))
+        self.assertEqual(window.tabs.tabBar().iconSize(), QSize(16, 16))
+        self.assertTrue(all(not window.period_buttons[name].icon().isNull()
+                            for name in ("day", "week", "month", "all")))
+        self.assertEqual(window.data_button.accessibleName(), "数据管理")
+        self.assertFalse(window.data_button.icon().isNull())
+        self.assertIn("104 键", window.layout_button.text())
+        self.assertEqual(window.layout_button.accessibleName(), "切换键盘布局")
+        self.assertFalse(window.layout_button.icon().isNull())
+
+    def test_pixel_status_icons_track_running_error_and_save_states(self):
+        window = self.controller.window
+        self.assertIsInstance(window.status_label, PixelStatusLabel)
+        self.assertIsInstance(window.save_label, PixelStatusLabel)
+        self.assertEqual(window.status_label.text(), "正在统计")
+        self.assertEqual(window.status_label.icon_name, "recording")
+        self.assertEqual(window.save_label.icon_name, "saved")
+
+        self.controller.listener.locked = True
+        self.controller.refresh()
+        self.assertEqual(window.status_label.icon_name, "paused")
+        self.controller.listener.locked = False
+        self.tap()
+        self.controller.refresh()
+        self.assertEqual(window.save_label.icon_name, "saving")
+        self.assertTrue(self.controller.persistence.flush())
+
+        self.controller.persistence.error = "disk full"
+        self.controller.refresh()
+        self.assertEqual(window.status_label.icon_name, "recording")
+        self.assertEqual(window.save_label.icon_name, "error")
+        self.controller.persistence.error = None
+        self.controller.refresh()
+        self.assertEqual(window.save_label.icon_name, "saved")
+
+        self.controller.listener.last_error = "input error"
+        self.controller.refresh()
+        self.assertEqual(window.status_label.icon_name, "error")
+        self.assertEqual(window.status_label.text(), "监听异常")
+
+    def test_pixel_icon_glyphs_are_canonical_dpi_ready_and_reject_unknown_names(self):
+        for name in ICON_NAMES:
+            with self.subTest(name=name):
+                icon = pixel_icon(name)
+                self.assertFalse(icon.isNull())
+                self.assertEqual(icon.actualSize(QSize(16, 16)), QSize(16, 16))
+                for dpr in (1.0, 1.5, 2.0):
+                    pixmap = pixel_icon_pixmap(name, TEXT, 16, dpr)
+                    self.assertEqual((pixmap.width(), pixmap.height()), (round(16 * dpr),) * 2)
+                    alpha = pixmap.toImage()
+                    self.assertTrue(any(alpha.pixelColor(x, y).alpha() for x in range(alpha.width())
+                                        for y in range(alpha.height())))
+        with self.assertRaises(ValueError):
+            pixel_icon("unregistered-symbol")
+
+    def test_tinted_buttons_keep_distinct_period_and_transfer_shapes(self):
+        # Button tinting uses only the alpha channel, including the internal cutouts.
+        for dpr in (1.0, 1.5, 2.0):
+            for names in (("day", "week", "month", "all"), ("import", "export")):
+                shapes = set()
+                for name in names:
+                    image = pixel_icon(name).pixmap(QSize(16, 16), dpr).toImage()
+                    shapes.add(bytes(image.pixelColor(x, y).alpha()
+                                     for y in range(image.height()) for x in range(image.width())))
+                self.assertEqual(len(shapes), len(names))
+
     def test_error_theme_recovers_without_leaving_local_styles(self):
         window = self.controller.window
         self.controller.persistence.error = "disk full"
@@ -995,7 +1070,15 @@ class MilestoneAppTests(unittest.TestCase):
         for enabled in (False, True):
             controller.menu.popup(controller.window.mapToGlobal(QPoint(30, 30)))
             QTest.qWait(30)
-            position = controller.menu.actionGeometry(action).center()
+            row = controller.menu.actionGeometry(action)
+            image = controller.menu.grab(row).toImage()
+            check_visible = any(
+                image.pixelColor(x, y).name() == MINT.lower()
+                for x in range(image.width() - round(24 * image.devicePixelRatio()), image.width())
+                for y in range(image.height())
+            )
+            self.assertEqual(check_visible, action.isChecked())
+            position = row.center()
             QTest.mouseMove(controller.menu, position)
             QTest.mouseClick(controller.menu, Qt.MouseButton.LeftButton, pos=position)
             self.assertEqual(action.isChecked(), enabled)

@@ -13,7 +13,7 @@ from .core import SLOTS_PER_DAY, DailyTotal, TrendSnapshot
 from .keys import key_name
 from .theme import (
     BACKGROUND, BOARD, BORDER, GRID, KEY_DISABLED, KEY_IDLE, MINT, MUTED,
-    PINK, TEXT, heat_color, key_ink, pixel_shape, set_state,
+    PINK, TEXT, PixelIconLabel, heat_color, key_ink, pixel_icon_pixmap, pixel_shape, set_state,
 )
 
 
@@ -148,10 +148,14 @@ class IntradayBarChart(QWidget):
         detail = self.summary()
         metrics = painter.fontMetrics()
         room = max(0, width - metrics.horizontalAdvance(detail) - 8)
-        if room < metrics.horizontalAdvance(title):
+        title_room = max(0, room - 23)
+        if title_room < metrics.horizontalAdvance(title):
             title = "部分数据" if partial else "敲击分布"
+        painter.drawPixmap(1, 2, pixel_icon_pixmap(
+            "intraday", MINT if self.hasFocus() else TEXT, device_pixel_ratio=self.devicePixelRatioF(),
+        ))
         painter.setPen(QColor(MINT if self.hasFocus() else TEXT))
-        painter.drawText(QRectF(0, 0, room, 19), Qt.AlignmentFlag.AlignVCenter, title)
+        painter.drawText(QRectF(23, 0, title_room, 19), Qt.AlignmentFlag.AlignVCenter, title)
         painter.setPen(QColor(PINK if self.selected is not None else MUTED))
         painter.drawText(QRectF(0, 0, width, 19), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, detail)
         maximum = self.values[self.peak] if self.peak is not None else 1
@@ -182,14 +186,14 @@ class IntradayBarChart(QWidget):
 
 
 class SummaryCard(QFrame):
-    def __init__(self, title: str):
+    def __init__(self, title: str, icon_name: str):
         super().__init__()
         self.setObjectName("trendCard")
         self.setMinimumWidth(180)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 7, 12, 7)
         layout.setSpacing(0)
-        self.title = QLabel(title)
+        self.title = PixelIconLabel(title, icon_name)
         self.title.setObjectName("muted")
         layout.addWidget(self.title)
         self.value = QLabel("0")
@@ -219,13 +223,14 @@ class Chart(QWidget):
     hover_tip = Signal(str, object)
     hover_tip_hidden = Signal()
 
-    def __init__(self, title: str, parent=None):
+    def __init__(self, title: str, icon_name: str, parent=None):
         super().__init__(parent)
         self.title = title
+        self.icon_name = icon_name
+        self.setAccessibleName(title)
         self.snapshot: TrendSnapshot | None = None
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setAccessibleName(title)
 
     def set_snapshot(self, snapshot: TrendSnapshot) -> None:
         self.snapshot = snapshot
@@ -238,7 +243,10 @@ class Chart(QWidget):
         painter.fillRect(self.rect(), QColor(BACKGROUND))
         painter.setFont(chart_font(bold=True))
         painter.setPen(QColor(TEXT))
-        painter.drawText(QRectF(0, 0, self.width(), 24), Qt.AlignmentFlag.AlignVCenter, self.title)
+        painter.drawPixmap(3, 4, pixel_icon_pixmap(
+            self.icon_name, TEXT, device_pixel_ratio=self.devicePixelRatioF(),
+        ))
+        painter.drawText(QRectF(25, 0, max(0, self.width() - 25), 24), Qt.AlignmentFlag.AlignVCenter, self.title)
         painter.setFont(chart_font())
         painter.setPen(QColor(MUTED))
         painter.drawText(QRectF(0, 25, self.width(), 22), Qt.AlignmentFlag.AlignVCenter, subtitle)
@@ -252,8 +260,8 @@ class Chart(QWidget):
 class DateChart(Chart):
     day_activated = Signal(object)
 
-    def __init__(self, title: str):
-        super().__init__(title)
+    def __init__(self, title: str, icon_name: str):
+        super().__init__(title, icon_name)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.focused_day: date | None = None
         self.hovered_day: date | None = None
@@ -336,7 +344,7 @@ class DateChart(Chart):
 
 class DailyLineChart(DateChart):
     def __init__(self):
-        super().__init__("近 7 天每日敲击")
+        super().__init__("近 7 天每日敲击", "trend")
         self.setMinimumSize(460, 180)
         self.axis_maximum = 4
         self.axis_width = 40
@@ -414,7 +422,7 @@ class DailyLineChart(DateChart):
 
 class KeyRankingChart(Chart):
     def __init__(self):
-        super().__init__("本周最常用的 10 个键")
+        super().__init__("本周最常用的 10 个键", "ranking")
         self.setMinimumSize(330, 410)
         self.name_width = 85
         self.count_width = 50
@@ -483,7 +491,7 @@ class KeyRankingChart(Chart):
 
 class MonthHeatmap(DateChart):
     def __init__(self):
-        super().__init__("本月每日热度")
+        super().__init__("本月每日热度", "calendar")
         self.setMinimumSize(460, 220)
 
     def date_rects(self) -> list[tuple[DailyTotal, QRectF]]:
@@ -562,8 +570,8 @@ class TrendPage(QScrollArea):
         layout.setSpacing(12)
         cards = QGridLayout()
         cards.setSpacing(10)
-        self.cards = tuple(SummaryCard(title) for title in (
-            "今日敲击", "本周累计", "本月累计", "本月单日最高",
+        self.cards = tuple(SummaryCard(title, icon_name) for title, icon_name in (
+            ("今日敲击", "day"), ("本周累计", "week"), ("本月累计", "month"), ("本月单日最高", "peak"),
         ))
         for index, card in enumerate(self.cards):
             cards.addWidget(card, 0, index)

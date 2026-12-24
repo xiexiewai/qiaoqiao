@@ -6,13 +6,14 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QLineEdit, QSystemTrayIcon
+from PySide6.QtWidgets import QFileDialog, QLineEdit, QSystemTrayIcon, QToolButton
 
 from qiaoqiao.app import Controller
 from qiaoqiao.achievements import Album, Earned
 from qiaoqiao.backup import Backup, read_backup, write_backup
 from qiaoqiao.keys import PhysicalEvent
 from qiaoqiao.storage import Database
+from qiaoqiao.theme import PixelIconLabel, pixel_icon
 from qiaoqiao.ui import BackupDialog
 from test_app import APPLICATION, FakeListener
 
@@ -163,6 +164,7 @@ class BackupAppTests(unittest.TestCase):
         self.controller._preview_import(backup)
         dialog = self.controller._data_dialog
         self.assertIn("无统计范围", dialog.summary_label.text())
+        self.assertEqual(dialog.confirm.accessibleName(), "确认合并徽章，保留本机统计")
         self.assertFalse(dialog.mode_buttons["custom"].isEnabled())
         dialog.confirm.click()
         dialog.accept()
@@ -173,6 +175,10 @@ class BackupAppTests(unittest.TestCase):
 
     def test_album_from_tray_keyboard_detail_focus_and_history(self):
         window = self.controller.window
+        self.assertIsInstance(window.album.title, PixelIconLabel)
+        self.assertIsInstance(window.album.counter, PixelIconLabel)
+        self.assertEqual(window.album.title.icon_name, "medal")
+        self.assertEqual(window.album.counter.icon_name, "album")
         window.open_day(self.yesterday)
         window.set_keyboard_layout("60")
         self.controller.milestone_action.setChecked(False)
@@ -190,6 +196,10 @@ class BackupAppTests(unittest.TestCase):
             APPLICATION.processEvents()
             detail = window.album.detail
             self.assertIsNotNone(detail)
+            close = detail.findChild(QToolButton)
+            self.assertIsNotNone(close)
+            self.assertEqual(close.icon().cacheKey(), pixel_icon("close").cacheKey())
+            self.assertTrue(close.accessibleName())
             expected = self.controller.model.album.unlocks["first_press"].display() if index == 0 else "尚未达成"
             self.assertEqual(detail.time.text(), expected)
             QTest.keyClick(detail, Qt.Key.Key_Escape)
@@ -388,6 +398,23 @@ class BackupAppTests(unittest.TestCase):
         self.controller._poll_transfer(wait=True)
         self.assertEqual(read_backup(path).counts[(self.today.isoformat(), "1e")], 1)
 
+    def test_tray_actions_use_semantic_pixel_icons_and_keep_text(self):
+        actions = (
+            (self.controller.open_action, "打开主界面", "home"),
+            (self.controller.pet_action, "显示宠物", "pet"),
+            (self.controller.topmost_action, "宠物顶置", "topmost"),
+            (self.controller.milestone_action, "千次里程碑提醒", "milestone"),
+            (self.controller.achievement_action, "成就提醒", "notice"),
+            (self.controller.export_action, "导出数据…", "export"),
+            (self.controller.import_action, "导入数据…", "import"),
+            (self.controller.exit_action, "退出程序", "exit"),
+        )
+        for action, label, icon_name in actions:
+            with self.subTest(action=label):
+                self.assertEqual(action.text(), label)
+                self.assertEqual(action.icon().cacheKey(), pixel_icon(icon_name).cacheKey())
+        self.assertEqual(self.controller.tray_data_menu.icon().cacheKey(), pixel_icon("data").cacheKey())
+
     def test_import_file_picker_preview_and_confirmation_flow(self):
         self.incoming({(self.today.isoformat(), "1e"): 50})
         with patch("qiaoqiao.app.QFileDialog", TestFileDialog):
@@ -483,6 +510,28 @@ class BackupDialogTests(unittest.TestCase):
         self.assertEqual(dialog.selected_range(), (date(2024, 2, 1), date(2024, 2, 29)))
         self.assertIn("清空", dialog.warning_label.text())
         self.assertFalse(dialog.mode_buttons["all"].isEnabled())
+
+    def test_backup_controls_and_sections_have_semantic_pixel_icons(self):
+        export = self.dialog({(date.today().isoformat(), "1e"): 100})
+        self.assertEqual(export.month_label.icon_name, "month")
+        self.assertEqual(export.start_label.icon_name, "calendar")
+        self.assertEqual(export.end_label.icon_name, "calendar")
+        self.assertEqual(export.summary_label.icon_name, "data")
+        self.assertEqual(export.warning_label.icon_name, "warning")
+        self.assertFalse(export.warning_label.text())
+        empty = export.warning_label.grab().toImage()
+        self.assertTrue(all(empty.pixel(x, y) == empty.pixel(0, 0)
+                            for y in range(empty.height()) for x in range(empty.width())))
+        self.assertEqual(export.cancel_button.icon().cacheKey(), pixel_icon("close").cacheKey())
+        self.assertEqual(export.submit_button.icon().cacheKey(), pixel_icon("export").cacheKey())
+        self.assertEqual(export.submit_button.accessibleName(), "选择保存位置")
+
+        backup = Backup(date(2024, 2, 1), date(2024, 2, 29), {}, "0.2.2",
+                        "2024-03-01T10:00:00+08:00")
+        imported = self.dialog({}, backup)
+        self.assertEqual(imported.submit_button.icon().cacheKey(), pixel_icon("import").cacheKey())
+        self.assertEqual(imported.warning_label.icon_name, "warning")
+        self.assertTrue(imported.confirm.accessibleName().startswith("确认覆盖所选日期"))
 
     def test_all_records_uses_observed_extent_and_custom_dates_are_validated(self):
         dialog = self.dialog({("2024-01-02", "1e"): 1, ("2024-02-04", "30"): 2})

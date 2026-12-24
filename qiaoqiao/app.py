@@ -13,7 +13,7 @@ from uuid import uuid4
 from PySide6.QtCore import QLockFile, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageBox, QStyle, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QSystemTrayIcon
 
 from .achievements import BADGES, Badge
 from .backup import Backup, read_backup, select_counts, write_backup
@@ -22,7 +22,7 @@ from .pet import PetWindow
 from .raw_input import RawInputListener
 from .runtime import Runtime, parse_runtime
 from .storage import Database, Persistence
-from .theme import STYLE, palette, set_state
+from .theme import PixelMenu, pixel_icon
 from .ui import BackupDialog, StatsWindow, application_icon
 
 LOGGER = logging.getLogger("qiaoqiao")
@@ -166,36 +166,32 @@ class Controller(QObject):
         self._transfer_future: Future | None = None
         self._transfer_path: Path | None = None
         self._import_span: tuple[date, date] | None = None
-        self.export_action = QAction(self.window.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton),
-                                     "导出数据…", self)
-        self.import_action = QAction(self.window.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton),
-                                     "导入数据…", self)
+        self.export_action = QAction(pixel_icon("export"), "导出数据…", self)
+        self.import_action = QAction(pixel_icon("import"), "导入数据…", self)
         self.export_action.triggered.connect(self.export_data)
         self.import_action.triggered.connect(self.import_data)
         self.window.data_menu.addActions([self.export_action, self.import_action])
         self.tray = QSystemTrayIcon(application_icon(), self)
-        self.menu = QMenu()
-        self.menu.setPalette(palette())
-        self.menu.setStyleSheet(STYLE)
-        self.open_action = QAction("打开主界面", self)
+        self.menu = PixelMenu()
+        self.open_action = QAction(pixel_icon("home"), "打开主界面", self)
         self.open_action.triggered.connect(self.restore_window)
-        self.pet_action = QAction("显示宠物", self)
+        self.pet_action = QAction(pixel_icon("pet"), "显示宠物", self)
         self.pet_action.setCheckable(True)
         self.pet_action.setChecked(str(self.settings.value("pet/enabled", True)).lower() != "false")
         self.pet_action.toggled.connect(self._set_pet_enabled)
-        self.topmost_action = QAction("宠物顶置", self)
+        self.topmost_action = QAction(pixel_icon("topmost"), "宠物顶置", self)
         self.topmost_action.setCheckable(True)
         self.topmost_action.setChecked(str(self.settings.value("pet/topmost", True)).lower() != "false")
         self.topmost_action.toggled.connect(self._set_pet_topmost)
-        self.milestone_action = QAction(MILESTONE_ACTION_TEXT, self)
+        self.milestone_action = QAction(pixel_icon("milestone"), MILESTONE_ACTION_TEXT, self)
         self.milestone_action.setCheckable(True)
         self.milestone_action.setChecked(enabled)
         self.milestone_action.toggled.connect(self._set_milestone_enabled)
-        self.achievement_action = QAction("成就提醒", self)
+        self.achievement_action = QAction(pixel_icon("notice"), "成就提醒", self)
         self.achievement_action.setCheckable(True)
         self.achievement_action.setChecked(str(self.settings.value("achievements/enabled", True)).lower() != "false")
         self.achievement_action.toggled.connect(self._set_achievement_enabled)
-        self.exit_action = QAction("退出程序", self)
+        self.exit_action = QAction(pixel_icon("exit"), "退出程序", self)
         self.exit_action.triggered.connect(lambda: self.request_exit())
         self.menu.addAction(self.open_action)
         self.menu.addAction(self.pet_action)
@@ -203,15 +199,15 @@ class Controller(QObject):
         self.menu.addAction(self.milestone_action)
         self.menu.addAction(self.achievement_action)
         self.tray_data_menu = self.menu.addMenu("数据管理")
+        self.tray_data_menu.setObjectName("iconMenu")
+        self.tray_data_menu.setIcon(pixel_icon("data"))
         self.tray_data_menu.addActions([self.export_action, self.import_action])
         self.menu.addSeparator()
         self.menu.addAction(self.exit_action)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._tray_activated)
         self.tray.messageClicked.connect(self.restore_window)
-        self.pet_menu = QMenu()
-        self.pet_menu.setPalette(palette())
-        self.pet_menu.setStyleSheet(STYLE)
+        self.pet_menu = PixelMenu()
         self.pet_menu.addActions((self.open_action, self.pet_action, self.topmost_action))
         self.pet_menu.addSeparator()
         self.pet_menu.addAction(self.exit_action)
@@ -446,38 +442,36 @@ class Controller(QObject):
     def refresh(self):
         self.window.refresh(self.model)
         if self.persistence.import_future is not None:
-            state = "导入中，统计暂停"
+            state, icon, style = "导入中，统计暂停", "paused", "paused"
         elif self.listener is None:
-            state = "正在启动"
+            state, icon, style = "正在启动", "time", "paused"
         elif self.listener.last_error:
-            state = "监听异常"
+            state, icon, style = "监听异常", "error", "error"
         elif self.listener.locked or self.listener.suspended:
-            state = "会话暂停"
+            state, icon, style = "会话暂停", "paused", "paused"
         elif self.listener.active:
-            state = "正在统计"
+            state, icon, style = "正在统计", "recording", "normal"
         else:
-            state = "统计已停止"
-        self.window.status_label.setText(state)
-        set_state(self.window.status_label, "error" if state == "监听异常" else (
-            "normal" if state == "正在统计" else "paused"
-        ))
+            state, icon, style = "统计已停止", "paused", "paused"
+        self.window.status_label.set_status(state, icon, style)
         self.window.status_label.setToolTip(self.listener.last_error or "" if self.listener else "")
         self.tray.setToolTip(f"{self.runtime.title} · {state}")
         if self._transfer_kind is not None:
-            saved = {"read": "正在校验备份", "export": "正在导出数据", "import": "正在备份并覆盖数据"}[
-                self._transfer_kind
-            ]
+            saved, icon = {
+                "read": ("正在校验备份", "data"),
+                "export": ("正在导出数据", "export"),
+                "import": ("正在备份并覆盖数据", "import"),
+            }[self._transfer_kind]
         elif self.persistence.error:
-            saved = "保存失败，正在重试"
+            saved, icon = "保存失败，正在重试", "error"
         elif self.model.dirty or self.persistence.future is not None:
-            saved = "正在保存"
+            saved, icon = "正在保存", "saving"
         elif self.persistence.last_saved:
-            saved = f"已保存  {self.persistence.last_saved:%H:%M:%S}"
+            saved, icon = f"已保存  {self.persistence.last_saved:%H:%M:%S}", "saved"
         else:
-            saved = "数据已保存在本机"
-        self.window.save_label.setText(saved)
+            saved, icon = "数据已保存在本机", "saved"
+        self.window.save_label.set_status(saved, icon, "error" if self.persistence.error else "muted")
         self.window.save_label.setToolTip(self.persistence.error or str(self.database.path))
-        set_state(self.window.save_label, "error" if self.persistence.error else "muted")
 
     def _update_data_actions(self) -> None:
         available = not self._data_flow and not self.exiting and not self.closed

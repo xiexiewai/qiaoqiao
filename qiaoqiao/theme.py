@@ -1,9 +1,13 @@
 """Shared pixel theme for native Qt controls and the keyboard painter."""
 
+from functools import lru_cache
+
 from PySide6.QtCore import QPoint, QPointF, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPalette, QPixmap, QPolygonF, QTextCharFormat
+from PySide6.QtGui import (
+    QColor, QGuiApplication, QIcon, QPainter, QPalette, QPixmap, QPolygonF, QTextCharFormat,
+)
 from PySide6.QtWidgets import (
-    QCalendarWidget, QDateEdit, QFrame, QGraphicsOpacityEffect, QLabel, QPushButton, QStyle,
+    QCalendarWidget, QDateEdit, QFrame, QGraphicsOpacityEffect, QLabel, QMenu, QPushButton, QStyle,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -22,6 +26,13 @@ KEY_MUTED = "#B2A6C2"
 KEY_DARK_TEXT = "#271E30"
 ERROR = "#FF9E91"
 HEAT_STOPS = ((0, "#4C355E"), (.4, "#8A517C"), (.7, "#C47D98"), (1, "#FFE6B5"))
+
+ICON_NAMES = frozenset((
+    "keyboard", "trend", "album", "data", "layout", "recording", "paused", "error", "saved", "saving",
+    "day", "week", "month", "all", "peak", "calendar", "ranking", "intraday", "home", "pet",
+    "topmost", "milestone", "notice", "exit", "import", "export", "warning", "medal", "method", "time",
+    "close", "check",
+))
 
 STYLE = f"""
 QWidget {{ font-family: "Microsoft YaHei UI"; font-size: 10pt; color: {TEXT}; }}
@@ -54,7 +65,7 @@ QFrame#divider {{ background: #3D324B; border: none; }}
 QTabWidget::pane {{ border: none; }}
 QTabBar::tab {{
     background: #24202F; color: {MUTED}; border-bottom: 2px solid {BORDER};
-    padding: 8px 24px; margin-right: 8px;
+    padding: 8px 14px; margin-right: 8px;
 }}
 QTabBar::tab:selected {{ color: {PINK}; background: #342A40; border-bottom-color: {PINK}; }}
 QTabBar::tab:hover {{ color: {TEXT}; }}
@@ -90,6 +101,7 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 QToolTip {{ color: {TEXT}; background: #292335; border: 1px solid #A36B94; padding: 6px; }}
 QMenu {{ color: {TEXT}; background: #24202F; border: 1px solid #A36B94; padding: 5px; }}
 QMenu::item {{ padding: 8px 28px; }}
+QMenu#iconMenu::item {{ padding: 8px 28px 8px 10px; }}
 QMenu::item:selected {{ background: #4C355E; }}
 QMenu::item:disabled {{ color: #796F86; }}
 QMenu::indicator:checked {{ background: {MINT}; border: 3px solid #24202F; }}
@@ -284,6 +296,259 @@ def draw_icon(painter: QPainter, rect: QRectF, icon: QIcon, ink: str | QColor) -
     painter.drawPixmap(rect.toRect(), pixmap)
 
 
+def _paint_pixel_icon(painter: QPainter, name: str, ink: str) -> None:
+    """Draw on a 16 × 16 grid. Keep cutouts transparent when buttons tint the mask."""
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(ink))
+
+    def rect(x: int, y: int, width: int, height: int = 2) -> None:
+        painter.drawRect(QRectF(x, y, width, height))
+
+    def cut(x: int, y: int, width: int, height: int) -> None:
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        rect(x, y, width, height)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+    def line(*points: tuple[int, int]) -> None:
+        for (x, y), (end_x, end_y) in zip(points, points[1:]):
+            steps = max(abs(end_x - x), abs(end_y - y))
+            for i in range(steps + 1):
+                rect(round(x + (end_x - x) * i / steps), round(y + (end_y - y) * i / steps), 2)
+
+    if name == "keyboard":
+        rect(1, 3, 14, 10)
+        cut(3, 5, 10, 6)
+        for x in (4, 7, 10):
+            rect(x, 6, 2, 1)
+            rect(x, 8, 2, 1)
+        rect(5, 10, 6, 1)
+    elif name == "trend":
+        rect(1, 2, 2, 12)
+        rect(1, 12, 14)
+        line((4, 8), (7, 5), (9, 7), (13, 2))
+    elif name == "album":
+        rect(2, 2, 12, 12)
+        for pos in (4, 8, 12):
+            cut(pos, 2, 1, 1)
+            cut(pos, 13, 1, 1)
+            cut(2, pos, 1, 1)
+            cut(13, pos, 1, 1)
+        cut(4, 4, 8, 8)
+        rect(9, 5, 2)
+        line((4, 10), (6, 7), (9, 10), (10, 9))
+    elif name == "data":
+        rect(1, 3, 6)
+        rect(1, 5, 14, 9)
+        cut(3, 7, 10, 5)
+    elif name == "layout":
+        for x in (2, 9):
+            for y in (2, 9):
+                rect(x, y, 5, 5)
+    elif name == "recording":
+        for x, height in ((2, 4), (7, 8), (12, 12)):
+            rect(x, 14 - height, 3, height)
+    elif name == "paused":
+        rect(3, 2, 4, 12)
+        rect(9, 2, 4, 12)
+    elif name == "error":
+        rect(1, 4, 14, 8)
+        rect(4, 1, 8, 14)
+        rect(2, 2, 12, 12)
+        cut(7, 3, 2, 6)
+        cut(7, 10, 2, 2)
+    elif name == "warning":
+        painter.drawPolygon(QPolygonF([QPointF(8, 1), QPointF(16, 15), QPointF(0, 15)]))
+        cut(7, 5, 2, 5)
+        cut(7, 11, 2, 2)
+    elif name == "saved":
+        rect(2, 2, 12, 12)
+        cut(12, 2, 2, 2)
+        cut(5, 2, 5, 4)
+        cut(4, 8, 8, 4)
+        rect(6, 10, 4, 1)
+    elif name == "saving":
+        rect(2, 1, 12)
+        rect(2, 13, 12)
+        line((3, 3), (7, 7), (11, 3))
+        line((3, 11), (7, 7), (11, 11))
+    elif name == "day":
+        rect(5, 5, 6, 6)
+        for x, y in ((7, 1), (7, 13), (1, 7), (13, 7), (3, 3), (11, 3), (3, 11), (11, 11)):
+            rect(x, y, 2)
+    elif name in {"week", "month", "calendar"}:
+        rect(1, 3, 14, 12)
+        rect(3, 1, 2, 3)
+        rect(11, 1, 2, 3)
+        cut(3, 6, 10, 7)
+        if name == "week":
+            rect(4, 8, 8, 3)
+        elif name == "month":
+            for x in (4, 7, 10):
+                rect(x, 7, 2)
+                rect(x, 10, 2)
+        else:
+            rect(6, 8, 4, 3)
+    elif name == "all":
+        line((0, 6), (2, 4), (4, 4), (10, 10), (12, 10), (14, 8), (14, 6),
+             (12, 4), (10, 4), (4, 10), (2, 10), (0, 8), (0, 6))
+    elif name == "peak":
+        line((0, 12), (5, 5), (8, 9), (11, 3), (14, 12))
+        rect(0, 12, 16)
+    elif name == "ranking":
+        for y, width in ((3, 10), (7, 7), (11, 4)):
+            rect(1, y, 2)
+            rect(5, y, width)
+    elif name == "intraday":
+        for x, height in ((2, 3), (5, 6), (8, 10), (11, 5)):
+            rect(x, 12 - height, 2, height)
+        rect(1, 13, 13)
+    elif name == "home":
+        line((1, 7), (7, 1), (13, 7))
+        rect(3, 7, 10, 7)
+        cut(6, 9, 4, 5)
+    elif name == "pet":
+        rect(2, 5, 12, 7)
+        rect(4, 12, 8)
+        for x in (2, 11):
+            rect(x, 2, 3, 3)
+        for x in (5, 9):
+            cut(x, 7, 2, 2)
+        cut(7, 10, 2, 1)
+    elif name == "topmost":
+        rect(3, 2, 10)
+        rect(5, 4, 6, 5)
+        rect(2, 9, 12)
+        rect(7, 11, 2, 4)
+    elif name == "milestone":
+        rect(2, 1, 2, 14)
+        rect(4, 2, 7, 6)
+        rect(10, 4, 5, 6)
+        cut(12, 6, 3, 2)
+    elif name == "notice":
+        rect(7, 1, 2)
+        rect(5, 3, 6)
+        rect(3, 5, 10, 5)
+        rect(2, 10, 12)
+        rect(6, 13, 4)
+    elif name == "exit":
+        rect(2, 2, 7, 12)
+        cut(4, 4, 5, 8)
+        rect(6, 7, 9)
+        line((10, 4), (13, 7), (10, 10))
+    elif name in {"import", "export"}:
+        rect(1, 10, 2, 5)
+        rect(13, 10, 2, 5)
+        rect(3, 13, 10)
+        rect(7, 1, 2, 10)
+        if name == "import":
+            line((3, 5), (7, 9), (11, 5))
+        else:
+            line((3, 5), (7, 1), (11, 5))
+    elif name == "medal":
+        rect(3, 1, 4, 5)
+        rect(9, 1, 4, 5)
+        rect(5, 5, 6, 10)
+        rect(3, 7, 10, 6)
+        cut(6, 8, 4, 4)
+    elif name == "method":
+        for y in (3, 7, 11):
+            rect(2, y, 2)
+            rect(6, y, 8)
+    elif name == "time":
+        rect(1, 4, 14, 8)
+        rect(4, 1, 8, 14)
+        rect(2, 2, 12, 12)
+        cut(3, 4, 10, 8)
+        cut(4, 3, 8, 10)
+        rect(7, 4, 2, 5)
+        rect(9, 7, 3)
+    elif name == "check":
+        line((2, 7), (6, 11), (13, 4))
+    elif name == "close":
+        line((3, 3), (11, 11))
+        line((11, 3), (3, 11))
+    else:
+        raise ValueError(f"Unknown pixel icon: {name}")
+
+
+@lru_cache(maxsize=64)
+def pixel_icon(name: str, size: int = 16) -> QIcon:
+    icon = QIcon()
+    for dpr in (1.0, 1.5, 2.0):
+        normal = pixel_icon_pixmap(name, TEXT, size, dpr)
+        selected = pixel_icon_pixmap(name, PINK, size, dpr)
+        disabled = pixel_icon_pixmap(name, "#796F86", size, dpr)
+        icon.addPixmap(normal)
+        icon.addPixmap(selected, QIcon.Mode.Selected)
+        icon.addPixmap(disabled, QIcon.Mode.Disabled)
+        icon.addPixmap(selected, QIcon.Mode.Normal, QIcon.State.On)
+    return icon
+
+
+@lru_cache(maxsize=384)
+def pixel_icon_pixmap(name: str, ink: str, size: int = 16, device_pixel_ratio: float = 1.0) -> QPixmap:
+    if name not in ICON_NAMES:
+        raise ValueError(f"Unknown pixel icon: {name}")
+    extent = round(size * device_pixel_ratio)
+    pixmap = QPixmap(extent, extent)
+    pixmap.setDevicePixelRatio(device_pixel_ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.scale(size / 16, size / 16)
+    _paint_pixel_icon(painter, name, ink)
+    painter.end()
+    return pixmap
+
+
+class PixelMenu(QMenu):
+    """Keep the check visible when Qt uses the indicator column for an action icon."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("iconMenu")
+        self.setPalette(palette())
+        self.setStyleSheet(STYLE)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        for action in self.actions():
+            if action.isVisible() and action.isChecked() and not action.icon().isNull():
+                row = self.actionGeometry(action)
+                tick = pixel_icon_pixmap("check", MINT, device_pixel_ratio=self.devicePixelRatioF())
+                painter.drawPixmap(row.right() - 20, row.center().y() - 8, tick)
+        painter.end()
+
+
+class PixelIconLabel(QLabel):
+    """Keep the real text selectable and available to accessibility clients."""
+
+    def __init__(self, text: str, icon_name: str, parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.icon_name = icon_name
+        self.setContentsMargins(21, 0, 0, 0)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.text():
+            return
+        painter = QPainter(self)
+        ink = self.palette().color(self.foregroundRole()).name()
+        icon = pixel_icon_pixmap(self.icon_name, ink, device_pixel_ratio=self.devicePixelRatioF())
+        painter.drawPixmap(1, (self.height() - 16) // 2, icon)
+        painter.end()
+
+
+class PixelStatusLabel(PixelIconLabel):
+    def set_status(self, text: str, icon_name: str, state: str) -> None:
+        self.setText(text)
+        if self.icon_name != icon_name:
+            self.icon_name = icon_name
+            self.update()
+        set_state(self, state)
+
+
 def configure_calendar(calendar: QCalendarWidget) -> None:
     calendar.setPalette(palette())
     weekend = QTextCharFormat()
@@ -341,8 +606,13 @@ def paint_button(widget: QPushButton | QToolButton) -> None:
                   widget.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown), ink)
         content.adjust(0, 0, -18, 0)
     if not widget.icon().isNull():
-        draw_icon(painter, QRectF(rect.center().x() - 8, rect.center().y() - 8, 16, 16), widget.icon(), ink)
-    else:
+        gap = 6 if widget.text() else 0
+        text_width = widget.fontMetrics().horizontalAdvance(widget.text())
+        left = content.center().x() - (16 + gap + text_width) / 2
+        draw_icon(painter, QRectF(left, rect.center().y() - 8, 16, 16), widget.icon(), ink)
+        content.setLeft(left + 16 + gap)
+        content.setWidth(text_width + 1)
+    if widget.text():
         painter.setPen(QColor(ink))
         painter.setFont(widget.font())
         painter.drawText(content, Qt.AlignmentFlag.AlignCenter, widget.text())

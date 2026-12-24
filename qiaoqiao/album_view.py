@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .achievements import BADGES, Badge, Earned
-from .theme import KEY_MUTED, MINT, PINK, TEXT, PixelToolButton
+from .theme import KEY_MUTED, MINT, PINK, TEXT, PixelIconLabel, PixelToolButton, pixel_icon
 
 STAMPS = Path(__file__).resolve().parents[1] / "assets" / "achievements"
 CENTER = Qt.AlignmentFlag.AlignCenter
@@ -143,12 +143,12 @@ class BadgeDetail(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 12, 20, 18)
         header = QHBoxLayout()
-        title = QLabel("成就详情")
+        title = PixelIconLabel("成就详情", "medal")
         title.setObjectName("muted")
         header.addWidget(title)
         header.addStretch()
         close = QToolButton()
-        close.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton))
+        close.setIcon(pixel_icon("close"))
         close.setToolTip("关闭")
         close.setAccessibleName("关闭成就详情")
         close.clicked.connect(self.reject)
@@ -164,9 +164,11 @@ class BadgeDetail(QDialog):
         text = QVBoxLayout()
         text.setSpacing(6)
         text.addStretch()
-        for value, style in ((button.badge.name, "badgeName"), (button.badge.description, "badgeDescription"),
-                             ("获得方式", "muted"), (button.badge.method, ""), ("达成时间", "muted")):
-            label = QLabel(value, self)
+        for value, style, icon_name in (
+            (button.badge.name, "badgeName", None), (button.badge.description, "badgeDescription", None),
+            ("获得方式", "muted", "method"), (button.badge.method, "", None), ("达成时间", "muted", "time"),
+        ):
+            label = PixelIconLabel(value, icon_name, self) if icon_name else QLabel(value, self)
             label.setObjectName(style)
             label.setWordWrap(style in ("", "badgeDescription"))
             label.ensurePolished()
@@ -205,11 +207,11 @@ class AlbumPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 10, 0, 0)
         header = QHBoxLayout()
-        self.title = QLabel()
+        self.title = PixelIconLabel("", "medal")
         self.title.setObjectName("badgeName")
         header.addWidget(self.title)
         header.addStretch()
-        self.counter = QLabel()
+        self.counter = PixelIconLabel("", "album")
         self.counter.setObjectName("status")
         header.addWidget(self.counter)
         self.marks = []

@@ -22,9 +22,9 @@ from .layouts import DEFAULT_LAYOUT, LAYOUTS, LAYOUT_BY_ID
 from .trends import IntradayBarChart, TrendPage
 from .theme import (
     BACKGROUND, BOARD, BORDER, GRID, KEY_DISABLED, KEY_IDLE, KEY_MUTED, MINT, MUTED,
-    PINK, SHADOW, STYLE, HeatLegend, PixelButton, PixelDateEdit, PixelToolButton,
+    PINK, SHADOW, STYLE, HeatLegend, PixelButton, PixelDateEdit, PixelIconLabel, PixelStatusLabel, PixelToolButton,
     PixelTotalLabel, HoverInfoPopup, blend, configure_calendar, draw_icon, heat_color, key_ink, palette,
-    pixel_shape, set_state,
+    pixel_icon, pixel_shape, set_state,
 )
 
 SHORT_ARROW_LABELS = {"e0_48": "\u2191", "e0_50": "\u2193"}
@@ -71,6 +71,8 @@ class BackupDialog(QDialog):
                 ("month", "按月"), ("custom", "自定义"), ("all", "完整换机备份"))
             for key, label in options:
                 button = PixelButton(label)
+                button.setIcon(pixel_icon("calendar" if key == "custom" else key))
+                button.setAccessibleName(label)
                 button.setCheckable(True)
                 button.setChecked(key == self.mode)
                 if key == "all":
@@ -84,9 +86,9 @@ class BackupDialog(QDialog):
             layout.addLayout(modes)
         if backup:
             file_span = f"{backup.start} 至 {backup.end}" if backup.start else "无统计范围"
-            label = QLabel(
+            label = PixelIconLabel(
                 f"{'完整换机备份' if full_file else '日期范围备份'}    文件范围：{file_span}\n"
-                f"来源版本：{backup.app_version}    导出时间：{backup.exported_at}"
+                f"来源版本：{backup.app_version}    导出时间：{backup.exported_at}", "data"
             )
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
@@ -96,23 +98,25 @@ class BackupDialog(QDialog):
         form.setSpacing(10)
         self.month_edit = self._date_control(self.today, MIN_DAY, self.today, "导出月份")
         self.month_edit.setDisplayFormat("yyyy 年 MM 月")
-        self.month_label = QLabel("月份")
+        self.month_label = PixelIconLabel("月份", "month")
         form.addRow(self.month_label, self.month_edit)
         self.month_label.setVisible(backup is None)
         self.month_edit.setVisible(backup is None)
         self.start_edit = self._date_control(lower if backup else self.today.replace(day=1),
                                              lower, upper, "起始日期")
         self.end_edit = self._date_control(upper, lower, upper, "结束日期")
-        form.addRow("起始日期（含）", self.start_edit)
-        form.addRow("结束日期（含）", self.end_edit)
+        self.start_label = PixelIconLabel("起始日期（含）", "calendar")
+        self.end_label = PixelIconLabel("结束日期（含）", "calendar")
+        form.addRow(self.start_label, self.start_edit)
+        form.addRow(self.end_label, self.end_edit)
         self.date_form = form
         layout.addLayout(form)
-        self.summary_label = QLabel()
+        self.summary_label = PixelIconLabel("", "data")
         self.summary_label.setWordWrap(True)
         self.summary_label.setTextFormat(Qt.TextFormat.PlainText)
         self.summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.summary_label)
-        self.warning_label = QLabel()
+        self.warning_label = PixelIconLabel("", "warning")
         self.warning_label.setWordWrap(True)
         self.warning_label.setObjectName("muted")
         layout.addWidget(self.warning_label)
@@ -123,9 +127,13 @@ class BackupDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch()
         self.cancel_button = PixelButton("取消")
+        self.cancel_button.setIcon(pixel_icon("close"))
+        self.cancel_button.setAccessibleName("取消")
         self.cancel_button.setDefault(True)
         self.cancel_button.clicked.connect(self.reject)
         self.submit_button = PixelButton("覆盖导入" if backup else "选择保存位置")
+        self.submit_button.setIcon(pixel_icon("import" if backup else "export"))
+        self.submit_button.setAccessibleName(self.submit_button.text())
         self.submit_button.setAutoDefault(False)
         self.submit_button.clicked.connect(self.accept)
         buttons.addWidget(self.cancel_button)
@@ -188,13 +196,14 @@ class BackupDialog(QDialog):
         valid = start is None or start <= end
         span = f"{start} 至 {end}" if start else "无统计范围"
         if not valid:
+            warning = "起始日期不能晚于结束日期。"
             self.summary_label.setText("")
-            self.warning_label.setText("起始日期不能晚于结束日期。")
         elif self.backup is not None:
             incoming = self.backup.select(start, end)
             current = select_counts(self.counts, start, end) if start else {}
             self.confirm.setText("确认合并徽章，保留本机统计" if not start else
                                  "确认覆盖所选日期；文件中没有的日期和按键也将清除")
+            self.confirm.setAccessibleName(self.confirm.text())
             self.summary_label.setText(
                 f"覆盖范围：{span}\n"
                 f"导入记录：{self._summary(incoming)}\n"
@@ -215,7 +224,6 @@ class BackupDialog(QDialog):
                 warning += "\n合并纪念册并接续进度。"
             else:
                 warning += "\n仅恢复区间统计，保留本机徽章并更新进度。"
-            self.warning_label.setText(warning)
         else:
             selected = self.counts if self.mode == "all" else select_counts(self.counts, start, end)
             self.summary_label.setText(
@@ -227,7 +235,7 @@ class BackupDialog(QDialog):
                     warning += "此文件仅含纪念册，导入时保留目标设备的统计。"
             else:
                 warning = "所选范围暂无记录；此文件用于导入时会清空对应日期的数据。" if not selected else ""
-            self.warning_label.setText(warning)
+        self.warning_label.setText(warning)
         set_state(self.warning_label, "error" if not valid or self.backup else "muted")
         self._update_submit()
 
@@ -543,15 +551,17 @@ class StatsWindow(QMainWindow):
         self.notice.clicked.connect(self._open_notice)
         header.addStrut(self.notice.height())
         self.data_button = PixelToolButton()
+        self.data_button.setIcon(pixel_icon("data"))
         self.data_button.setText("数据管理")
         self.data_button.setAccessibleName("数据管理")
         self.data_button.setToolTip("导入或导出统计数据")
         self.data_button.setFixedSize(120, 38)
         self.data_button.setPopupMode(PixelToolButton.ToolButtonPopupMode.InstantPopup)
         self.data_menu = QMenu(self.data_button)
+        self.data_menu.setObjectName("iconMenu")
         self.data_button.setMenu(self.data_menu)
         header.addWidget(self.data_button)
-        self.status_label = QLabel("正在启动")
+        self.status_label = PixelStatusLabel("正在启动", "time")
         self.status_label.setObjectName("status")
         header.addWidget(self.status_label)
         header.addWidget(self.notice)
@@ -559,18 +569,19 @@ class StatsWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.tabs.setAccessibleName("统计视图")
+        self.tabs.setIconSize(QSize(16, 16))
         self.keyboard_page = QWidget()
         keyboard_page_layout = QVBoxLayout(self.keyboard_page)
         keyboard_page_layout.setContentsMargins(0, 10, 0, 0)
         keyboard_page_layout.setSpacing(10)
-        self.tabs.addTab(self.keyboard_page, "键盘热区")
+        self.tabs.addTab(self.keyboard_page, pixel_icon("keyboard"), "键盘热区")
         self.trends = TrendPage()
-        self.tabs.addTab(self.trends, "趋势视图")
+        self.tabs.addTab(self.trends, pixel_icon("trend"), "趋势视图")
         self.album = AlbumPage()
-        album_index = self.tabs.addTab(self.album, "成就纪念册")
+        album_index = self.tabs.addTab(self.album, pixel_icon("album"), "成就纪念册")
         self.album_mark = QLabel()
         self.album_mark.setObjectName("albumUnread")
-        self.album_mark.setFixedWidth(12)
+        self.album_mark.setFixedWidth(22)
         self.album_mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.tabs.tabBar().setTabButton(album_index, QTabBar.ButtonPosition.RightSide, self.album_mark)
         self.trends.day_activated.connect(self.open_day)
@@ -582,7 +593,8 @@ class StatsWindow(QMainWindow):
         self.period_group = QButtonGroup(self)
         for period, text in (("day", "日"), ("week", "周"), ("month", "月"), ("all", "全部")):
             button = PixelButton(text)
-            button.setFixedSize(60, 38)
+            button.setIcon(pixel_icon(period))
+            button.setFixedSize(68, 38)
             button.setCheckable(True)
             button.setChecked(period == "day")
             button.setAccessibleName(f"按{text}统计")
@@ -687,6 +699,7 @@ class StatsWindow(QMainWindow):
 
         footer = QHBoxLayout()
         self.layout_button = PixelToolButton()
+        self.layout_button.setIcon(pixel_icon("layout"))
         self.layout_button.setFixedHeight(38)
         self.layout_button.setAccessibleName("切换键盘布局")
         self.layout_button.setToolTip("切换键盘布局")
@@ -706,14 +719,14 @@ class StatsWindow(QMainWindow):
         self.layout_button.setText(f"键盘布局：{self.keyboard_layout.name}")
         layout_metrics = QFontMetricsF(QFont("Microsoft YaHei UI", 10))
         self.layout_button.setFixedWidth(
-            math.ceil(max(layout_metrics.horizontalAdvance(f"键盘布局：{preset.name}") for preset in LAYOUTS)) + 48
+            math.ceil(max(layout_metrics.horizontalAdvance(f"键盘布局：{preset.name}") for preset in LAYOUTS)) + 70
         )
         footer.addWidget(self.layout_button)
         info = QLabel("所有键盘")
         info.setObjectName("muted")
         footer.addWidget(info)
         footer.addStretch()
-        self.save_label = QLabel("本地数据")
+        self.save_label = PixelStatusLabel("本地数据", "saved")
         self.save_label.setObjectName("muted")
         footer.addWidget(self.save_label)
         layout.addLayout(footer)

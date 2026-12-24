@@ -215,7 +215,7 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 - 趋势页使用顶部四张数据卡片、左侧折线与日历、右侧排行的紧凑布局，图表不用嵌套卡片。
   三页共用监听和保存状态，仅键盘页显示布局选择器；小窗口和极大数值通过滚动保护。
 - 纪念册仅在可见时刷新；点击邮票只展示名称、描述、获得方式和达成时间，支持键盘开启、Esc 关闭及焦点恢复。
-- 图标按钮优先使用 Qt `QStyle.StandardPixmap`，并提供 tooltip 和可访问名称。
+- 页面、时段、菜单、状态和图表共用 `theme.py` 的 `pixel_icon()` 与 `pixel_icon_pixmap()`，保留中文标签。导航箭头沿用 Qt `QStyle.StandardPixmap`，纯图标按钮提供 tooltip 和可访问名称。
 - 时段、导航和日期使用原生 Qt 控件的像素绘制子类，只替换外观，保留互斥选择、键盘激活、日期编辑及日历弹窗。
 - 布局使用互斥菜单，不用自由文本输入替代。菜单、日历、滚动条和托盘菜单同步使用暗色主题。
 - 保留 hover、checked、disabled、focus 及错误状态；错误不能只用颜色表达。

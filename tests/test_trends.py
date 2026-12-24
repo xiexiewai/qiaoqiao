@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QToolTip
 
 from qiaoqiao.core import CounterModel
 from qiaoqiao.keys import PhysicalEvent
-from qiaoqiao.theme import BOARD, KEY_DISABLED, KEY_IDLE, MINT
+from qiaoqiao.theme import BACKGROUND, BOARD, KEY_DISABLED, KEY_IDLE, MINT
 from qiaoqiao.trends import chart_font, day_tooltip
 from qiaoqiao.ui import StatsWindow
 
@@ -170,6 +170,34 @@ class TrendViewTests(unittest.TestCase):
         self.window.tabs.setCurrentIndex(1)
         self.assertEqual(page.cards[0].value.text(), "2")
         self.assertEqual(self.model.dirty, {(self.today.isoformat(), "47")})
+
+    def test_chart_titles_keep_their_accessible_text_and_add_pixel_icons(self):
+        self.assertEqual(
+            [chart.accessibleName() for chart in (self.window.trends.line,
+                                                  self.window.trends.ranking,
+                                                  self.window.trends.month)],
+            ["近 7 天每日敲击", "本周最常用的 10 个键", "本月每日热度"],
+        )
+        self.assertEqual(
+            [chart.icon_name for chart in (self.window.trends.line,
+                                           self.window.trends.ranking,
+                                           self.window.trends.month)],
+            ["trend", "ranking", "calendar"],
+        )
+        # Both titles must include the right edge of their glyph at fractional DPI.
+        for chart, left in ((self.window.intraday, 1), (self.window.trends.line, 3)):
+            image = chart.grab().toImage()
+            dpr = image.devicePixelRatio()
+            self.assertTrue(any(
+                image.pixelColor(x, y) != QColor(BACKGROUND)
+                for y in range(round(5 * dpr), round(19 * dpr))
+                for x in range(round((left + 12) * dpr), round((left + 15) * dpr))
+            ))
+        self.assertEqual(
+            [card.title.icon_name for card in self.window.trends.cards],
+            ["day", "week", "month", "peak"],
+        )
+        self.assertEqual(self.window.intraday.accessibleName(), "今日敲击分布")
 
     def test_keyboard_base_survives_tab_fades_but_updates_after_background_input(self):
         keyboard = self.window.keyboard
