@@ -1,16 +1,21 @@
 """Shared pixel theme for native Qt controls and the keyboard painter."""
 
+import logging
 from functools import lru_cache
+from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import (
+    QBuffer, QEasingCurve, QIODevice, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer,
+)
 from PySide6.QtGui import (
-    QColor, QGuiApplication, QIcon, QPainter, QPalette, QPixmap, QPolygonF, QTextCharFormat,
+    QColor, QGuiApplication, QIcon, QImageReader, QMovie, QPainter, QPalette, QPixmap, QPolygonF, QTextCharFormat,
 )
 from PySide6.QtWidgets import (
     QCalendarWidget, QDateEdit, QFrame, QGraphicsOpacityEffect, QLabel, QMenu, QPushButton, QStyle,
     QToolButton, QVBoxLayout, QWidget,
 )
 
+LOGGER = logging.getLogger("qiaoqiao")
 BACKGROUND = "#171522"
 BOARD = "#1D1928"
 GRID = "#2A2435"
@@ -115,6 +120,136 @@ QCalendarWidget QToolButton {{ color: {TEXT}; }}
 QCalendarWidget QSpinBox {{ background: #30283E; color: {TEXT}; }}
 QMessageBox {{ background: {BACKGROUND}; }}
 """
+
+
+class NightBackdrop(QWidget):
+    """A shared, non-interactive scene behind the three main pages."""
+
+    SKY = QRect(192, 0, 768, 96)
+
+    def __init__(self, parent: QWidget, directory: Path | None = None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.lower()
+        self._city_bottom = 0
+        self._piano_area = QRect()
+        self._allowed = True
+        directory = directory or Path(__file__).resolve().parents[1] / "assets" / "backgrounds"
+        self.city = self._load_image(directory / "city-night.png", QSize(1280, 184))
+        self.piano = self._load_image(directory / "piano.png", QSize(520, 28))
+        self.movie: QMovie | None = None
+        self._buffer = QBuffer(self)
+        if not self.city.isNull():
+            self._load_sky(directory / "sky.gif")
+
+    @staticmethod
+    def _load_image(path: Path, size: QSize) -> QPixmap:
+        image = QPixmap(str(path))
+        if image.size() != size:
+            LOGGER.warning("Missing or invalid background image: %s", path)
+            return QPixmap()
+        return image
+
+    def _load_sky(self, path: Path) -> None:
+        try:
+            self._buffer.setData(path.read_bytes())
+        except OSError as error:
+            LOGGER.warning("Cannot load sky animation: %s", error)
+            return
+        self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+        self.movie = movie = QMovie(self._buffer, b"gif", self)
+        movie.setCacheMode(QMovie.CacheMode.CacheNone)
+        if not movie.isValid() or not movie.jumpToFrame(0) or movie.frameRect().size() != self.SKY.size():
+            self._sky_failed()
+            return
+        movie.error.connect(self._sky_error)
+        movie.finished.connect(self._sky_failed)
+        movie.updated.connect(self._update_sky)
+
+    def _sky_error(self, error: QImageReader.ImageReaderError) -> None:
+        # With CacheNone Qt can signal UnknownError at EOF just before rewinding a
+        # QBuffer. A failed rewind still emits finished for this infinite loop.
+        movie = self.movie
+        if (error == QImageReader.ImageReaderError.UnknownError and movie is not None
+                and self._buffer.atEnd() and movie.currentFrameNumber() == movie.frameCount() - 1):
+            return
+        self._sky_failed()
+
+    def _sky_failed(self) -> None:
+        if self.movie is not None:
+            LOGGER.warning("Invalid sky animation, keeping static city: %s", self.movie.lastErrorString())
+            self.shutdown()
+            self._update_sky()
+
+    def shutdown(self) -> None:
+        movie, self.movie = self.movie, None
+        if movie is not None:
+            movie.stop()
+            movie.deleteLater()
+            self._buffer.close()
+            self._buffer.deleteLater()
+
+    def set_playback_allowed(self, allowed: bool) -> None:
+        if self._allowed != allowed:
+            self._allowed = allowed
+            self.sync_playback()
+
+    def sync_playback(self) -> None:
+        movie = self.movie
+        if movie is None:
+            return
+        if self._allowed and self.isVisible() and not self.window().isMinimized():
+            if movie.state() == QMovie.MovieState.NotRunning:
+                movie.start()
+            elif movie.state() == QMovie.MovieState.Paused:
+                movie.setPaused(False)
+        elif movie.state() == QMovie.MovieState.Running:
+            movie.setPaused(True)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_playback()
+
+    def hideEvent(self, event):
+        if self.movie is not None and self.movie.state() == QMovie.MovieState.Running:
+            self.movie.setPaused(True)
+        super().hideEvent(event)
+
+    def set_regions(self, city_bottom: int, piano_area: QRect) -> None:
+        if (city_bottom, piano_area) == (self._city_bottom, self._piano_area):
+            return
+        self.update(self._city_rect())
+        self.update(self._piano_area)
+        self._city_bottom = city_bottom
+        self._piano_area = piano_area
+        self.update(self._city_rect())
+        self.update(self._piano_area)
+
+    def _city_rect(self) -> QRect:
+        x = (self.width() - self.city.width()) // 2
+        return QRect(x, 0, self.city.width(), min(self.city.height(), self._city_bottom))
+
+    def _update_sky(self) -> None:
+        city = self._city_rect()
+        self.update(self.SKY.translated(city.topLeft()).intersected(city).intersected(self.rect()))
+
+    def paintEvent(self, event):
+        city = self._city_rect()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+        if event.region().intersects(city):
+            painter.setClipRect(city)
+            painter.drawPixmap(city.topLeft(), self.city)
+            sky = self.SKY.translated(city.topLeft())
+            if self.movie is not None and event.region().intersects(sky):
+                painter.drawPixmap(sky.topLeft(), self.movie.currentPixmap())
+        if not self.piano.isNull() and event.region().intersects(self._piano_area):
+            painter.setClipRect(self._piano_area)
+            x = (self.width() - self.piano.width()) // 2
+            y = self._piano_area.y() + (self._piano_area.height() - self.piano.height()) // 2
+            painter.drawPixmap(x, y, self.piano)
+        painter.end()
 
 
 class HoverInfoPopup(QFrame):
@@ -541,6 +676,14 @@ class PixelIconLabel(QLabel):
 
 
 class PixelStatusLabel(PixelIconLabel):
+    def paintEvent(self, event) -> None:
+        # Only the header status can overlap the bright moon behind the controls.
+        if self.objectName() == "status":
+            height = max(16, self.fontMetrics().height()) + 6
+            with QPainter(self) as painter:
+                painter.fillRect(0, (self.height() - height) // 2, self.width(), height, QColor(BACKGROUND))
+        super().paintEvent(event)
+
     def set_status(self, text: str, icon_name: str, state: str) -> None:
         self.setText(text)
         if self.icon_name != icon_name:

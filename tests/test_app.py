@@ -5,10 +5,10 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QDate, QPoint, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QFont, QFontMetricsF
+from PySide6.QtCore import QDate, QPoint, QRect, QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QImageReader, QMovie
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QScrollArea, QSystemTrayIcon
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QScrollArea, QSystemTrayIcon, QWidget
 
 from qiaoqiao.app import Controller, InstanceGuard, milestone_message
 from qiaoqiao.keys import PhysicalEvent
@@ -16,7 +16,7 @@ from qiaoqiao.layouts import LAYOUTS
 from qiaoqiao.runtime import Runtime
 from qiaoqiao.storage import Database
 from qiaoqiao.theme import (
-    ERROR, ICON_NAMES, KEY_IDLE, MINT, MUTED, PINK, TEXT, PixelStatusLabel,
+    ERROR, ICON_NAMES, KEY_IDLE, MINT, MUTED, PINK, TEXT, NightBackdrop, PixelStatusLabel,
     heat_color, pixel_icon, pixel_icon_pixmap,
 )
 from qiaoqiao.ui import SHORT_ARROW_LABELS, StatsWindow
@@ -78,14 +78,89 @@ class AppTests(unittest.TestCase):
         self.assertTrue(self.controller.persistence.flush())
         self.assertEqual(self.database.load()[(date.today().isoformat(), "1e")], 1)
 
+    def test_sky_pauses_in_tray_and_during_session_pause(self):
+        controller = self.controller
+        window = controller.window
+        movie = window.backdrop.movie
+        self.assertIsNotNone(movie)
+        self.assertEqual(movie.state(), QMovie.MovieState.Running)
+        self.assertTrue(movie.jumpToNextFrame())
+        window.close()
+        self.assertEqual(movie.state(), QMovie.MovieState.Paused)
+        paused_frame = movie.currentFrameNumber()
+        controller.listener.locked = True
+        controller.restore_window()
+        self.assertEqual(movie.state(), QMovie.MovieState.Paused)
+        self.assertEqual(movie.currentFrameNumber(), paused_frame)
+        controller.listener.locked = False
+        controller.tick()
+        self.assertEqual(movie.state(), QMovie.MovieState.Running)
+        self.assertGreaterEqual(movie.currentFrameNumber(), paused_frame)
+        controller.listener.suspended = True
+        controller.tick()
+        self.assertEqual(movie.state(), QMovie.MovieState.Paused)
+        controller.listener.suspended = False
+        controller.tick()
+        self.assertEqual(movie.state(), QMovie.MovieState.Running)
+
+    def test_tabs_and_foreground_controls_preserve_sky_player(self):
+        window = self.controller.window
+        body = window.centralWidget()
+        backdrop = window.backdrop
+        movie = backdrop.movie
+        self.assertIsNotNone(movie)
+        self.assertTrue(backdrop.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        self.assertEqual(backdrop.focusPolicy(), Qt.FocusPolicy.NoFocus)
+        self.assertIs(body.childAt(window.data_button.mapTo(body, window.data_button.rect().center())),
+                      window.data_button)
+        self.assertTrue(movie.jumpToNextFrame())
+        for index in (1, 2, 0):
+            window.tabs.setCurrentIndex(index)
+            APPLICATION.processEvents()
+            self.assertIs(backdrop.movie, movie)
+            self.assertEqual(movie.state(), QMovie.MovieState.Running)
+            self.assertGreaterEqual(movie.currentFrameNumber(), 1)
+            edge = window.separator if index == 0 else window.tabs.currentWidget()
+            self.assertEqual(backdrop._city_bottom, edge.mapTo(body, QPoint()).y())
+            area = backdrop._piano_area
+            self.assertEqual(area.height(), backdrop.piano.height())
+            self.assertGreater(area.left(), window.footer_info.geometry().right())
+            self.assertLess(area.right(), window.save_label.x())
+
+    def test_blocked_exit_keeps_the_sky_running(self):
+        controller = self.controller
+        with patch.object(controller, "_transfer_kind", "export"), patch.object(controller, "_show_error"):
+            self.assertFalse(controller.request_exit())
+        self.assertEqual(controller.window.backdrop.movie.state(), QMovie.MovieState.Running)
+
+    def test_sky_resumes_after_failed_exit_and_stops_before_disposal(self):
+        controller = self.controller
+        movie = controller.window.backdrop.movie
+        self.assertIsNotNone(movie)
+
+        def fail_flush():
+            self.assertEqual(movie.state(), QMovie.MovieState.Paused)
+            return False
+
+        with patch.object(controller.persistence, "flush", side_effect=fail_flush), \
+                patch.object(controller, "_show_error"):
+            self.assertFalse(controller.request_exit())
+        self.assertEqual(movie.state(), QMovie.MovieState.Running)
+        with patch.object(APPLICATION, "quit"):
+            self.assertTrue(controller.request_exit())
+        self.assertEqual(movie.state(), QMovie.MovieState.NotRunning)
+
     def test_minimize_hides_and_restore_refreshes(self):
+        movie = self.controller.window.backdrop.movie
         self.controller.window.showMinimized()
         QTest.qWait(30)
         self.assertFalse(self.controller.window.isVisible())
+        self.assertEqual(movie.state(), QMovie.MovieState.Paused)
         self.assertTrue(self.controller.pet.isVisible())
         self.tap()
         self.controller.window.restore()
         self.assertTrue(self.controller.window.isVisible())
+        self.assertEqual(movie.state(), QMovie.MovieState.Running)
         self.assertFalse(self.controller.pet.isVisible())
         self.assertEqual(self.controller.window.total_label.text(), "1")
         self.assertTrue(self.controller.listener.active)
@@ -691,6 +766,110 @@ class AppTests(unittest.TestCase):
         self.assertEqual(window.width(), 1040)
         self.assertGreater(window.total_scroll.horizontalScrollBar().maximum(), 0)
         self.assertGreaterEqual(window.total_label.width(), window.total_label.sizeHint().width())
+
+
+class NightBackdropTests(unittest.TestCase):
+    assets = Path(__file__).resolve().parents[1] / "assets" / "backgrounds"
+
+    def setUp(self):
+        self.parent = QWidget()
+        self.addCleanup(self.parent.deleteLater)
+
+    def backdrop(self, directory):
+        scene = NightBackdrop(self.parent, directory)
+        self.addCleanup(scene.shutdown)
+        return scene
+
+    def test_release_art_matches_static_sky_and_keeps_moon_stationary(self):
+        scene = self.backdrop(self.assets)
+        self.assertEqual(scene.city.size(), QSize(1280, 184))
+        self.assertEqual(scene.piano.size(), QSize(520, 28))
+        self.assertTrue(scene.piano.hasAlphaChannel())
+        movie = scene.movie
+        self.assertIsNotNone(movie)
+        self.assertEqual(movie.loopCount(), -1)
+        self.assertGreater(movie.frameCount(), 1)
+        self.assertTrue(movie.jumpToFrame(0))
+        fmt = QImage.Format.Format_RGB32
+        first = movie.currentImage().convertToFormat(fmt)
+        self.assertEqual(first, scene.city.toImage().copy(192, 0, 768, 96).convertToFormat(fmt))
+        # Track the brightest moon pixel; stars and meteors can change around it.
+        moon = max((QPoint(x, y) for x in range(470, 540, 2) for y in range(15, 75, 2)),
+                   key=lambda pt: first.pixelColor(pt).lightness())
+        self.assertGreater(first.pixelColor(moon).lightness(), 140)
+        changed = False
+        for i in range(1, movie.frameCount()):
+            self.assertTrue(movie.jumpToFrame(i))
+            frame = movie.currentImage().convertToFormat(fmt)
+            self.assertEqual(frame.pixelColor(moon), first.pixelColor(moon))
+            changed |= frame != first
+        self.assertTrue(changed)
+        # QBuffer in CacheNone mode must rewind without falling back to the still image.
+        for _ in range(2):
+            self.assertTrue(movie.jumpToNextFrame())
+            self.assertIs(scene.movie, movie)
+            self.assertEqual(movie.currentFrameNumber(), 0)
+            self.assertEqual(movie.currentImage().convertToFormat(fmt), first)
+            for _ in range(movie.frameCount() - 1):
+                self.assertTrue(movie.jumpToNextFrame())
+
+    def test_static_city_and_piano_use_independent_clip_regions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            city = QImage(1280, 184, QImage.Format.Format_RGB32)
+            city.fill(QColor("#514170"))
+            self.assertTrue(city.save(str(root / "city-night.png")))
+            piano = QImage(520, 28, QImage.Format.Format_RGB32)
+            piano.fill(QColor("#ab986a"))
+            self.assertTrue(piano.save(str(root / "piano.png")))
+            with self.assertLogs("qiaoqiao", level="WARNING"):
+                scene = self.backdrop(root)
+            self.assertIsNone(scene.movie)
+            scene.resize(1040, 570)
+            scene.set_regions(125, QRect(420, 510, 200, 28))
+            surface = scene.grab().toImage()
+            dpr = surface.devicePixelRatio()
+
+            def sample(x, y):
+                return surface.pixelColor(round(x * dpr), round(y * dpr)).name()
+
+            self.assertEqual(sample(520, 123), "#514170")
+            self.assertNotEqual(sample(520, 127), "#514170")
+            self.assertEqual(sample(520, 524), "#ab986a")
+            self.assertNotEqual(sample(418, 524), "#ab986a")
+            self.assertNotEqual(sample(621, 524), "#ab986a")
+
+    def test_missing_city_and_invalid_sky_degrade_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sky.gif").write_bytes((self.assets / "sky.gif").read_bytes())
+            (root / "piano.png").write_bytes((self.assets / "piano.png").read_bytes())
+            with self.assertLogs("qiaoqiao", level="WARNING"):
+                no_city = self.backdrop(root)
+            self.assertTrue(no_city.city.isNull())
+            self.assertFalse(no_city.piano.isNull())
+            self.assertIsNone(no_city.movie)
+            (root / "city-night.png").write_bytes((self.assets / "city-night.png").read_bytes())
+            (root / "sky.gif").write_bytes(b"damaged")
+            (root / "piano.png").unlink()
+            with self.assertLogs("qiaoqiao", level="WARNING") as logs:
+                damaged = self.backdrop(root)
+            self.assertEqual(len(logs.records), 2)
+            self.assertFalse(damaged.city.isNull())
+            self.assertTrue(damaged.piano.isNull())
+            self.assertIsNone(damaged.movie)
+
+    def test_decode_error_leaves_static_backdrop_available(self):
+        scene = self.backdrop(self.assets)
+        self.assertIsNotNone(scene.movie)
+        with self.assertLogs("qiaoqiao", level="WARNING") as logs:
+            scene.movie.error.emit(QImageReader.ImageReaderError.InvalidDataError)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIsNone(scene.movie)
+        self.assertFalse(scene.city.isNull())
+        self.assertFalse(scene.piano.isNull())
+        scene.set_playback_allowed(True)
+        self.assertIsNone(scene.movie)
 
 
 class MilestoneAppTests(unittest.TestCase):

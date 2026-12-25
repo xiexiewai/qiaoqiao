@@ -245,18 +245,22 @@ class Controller(QObject):
         self.tray.show()
         self.timer.start()
         self.refresh()
+        self.window.backdrop.set_playback_allowed(self._session_active())
         self.window.show()
         self._sync_pet_visibility()
 
     def restore_window(self) -> None:
         self.pet.hide()
+        self.window.backdrop.set_playback_allowed(self._session_active())
         self.window.restore()
 
-    def _sync_pet_visibility(self) -> None:
+    def _session_active(self) -> bool:
         listener = self.listener
-        show = (self.pet_action.isChecked() and not self.window.isVisible()
-                and not self.closed and not self.exiting
+        return (not self.closed and not self.exiting
                 and listener is not None and not listener.locked and not listener.suspended)
+
+    def _sync_pet_visibility(self) -> None:
+        show = self.pet_action.isChecked() and not self.window.isVisible() and self._session_active()
         if show and not self.pet.isVisible():
             self.pet.show()
         elif not show and self.pet.isVisible():
@@ -335,6 +339,7 @@ class Controller(QObject):
             elif self.milestones.pending is not None:
                 self._notify_milestone()
         self._sync_pet_visibility()
+        self.window.backdrop.set_playback_allowed(self._session_active())
         if self.window.isVisible():
             self.refresh()
 
@@ -779,6 +784,7 @@ class Controller(QObject):
             self._show_error("数据操作进行中", "请等待数据操作完成后，再退出程序。")
             return False
         self.exiting = True
+        self.window.backdrop.set_playback_allowed(False)
         self.pet.hide()
         self.timer.stop()
         try:
@@ -817,6 +823,7 @@ class Controller(QObject):
         if self.closed:
             return
         self.timer.stop()
+        self.window.backdrop.shutdown()
         self.pet.close()
         self.pet_menu.close()
         if self.listener:

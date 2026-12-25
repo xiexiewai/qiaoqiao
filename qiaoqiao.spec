@@ -10,6 +10,9 @@ a = Analysis(
     datas=[
         (str(root / "assets" / "qiaoqiao.ico"), "assets"),
         (str(root / "assets" / "qiaoqiao-pixel.png"), "assets"),
+        (str(root / "assets" / "backgrounds" / "city-night.png"), "assets/backgrounds"),
+        (str(root / "assets" / "backgrounds" / "sky.gif"), "assets/backgrounds"),
+        (str(root / "assets" / "backgrounds" / "piano.png"), "assets/backgrounds"),
         (str(root / "assets" / "achievements" / "*.png"), "assets/achievements"),
         (str(root / "assets" / "pet" / "qiaoqiao-v2" / "atlas.png"), "assets/pet/qiaoqiao-v2"),
         (str(root / "assets" / "pet" / "qiaoqiao-v2" / "atlas.json"), "assets/pet/qiaoqiao-v2"),

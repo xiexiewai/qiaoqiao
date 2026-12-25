@@ -72,7 +72,7 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 | `qiaoqiao/pet.py` | 桌面宠物图集加载与动作播放、逐帧透明命中区域、拖动贴边与位置偏好 |
 | `qiaoqiao/trends.py` | 日视图分时柱状图、趋势数据卡片、原生图表绘制、日期悬停及跳转信号，不访问数据库 |
 | `qiaoqiao/app.py` | 组装模型/监听/UI/存储，托盘提醒、单实例和退出生命周期 |
-| `assets/` | 像素图原稿、应用 ICO 及宠物 PNG / JSON 动作图集 |
+| `assets/` | 像素图原稿、应用 ICO、主窗口夜景 PNG / GIF 及宠物 PNG / JSON 动作图集 |
 | `tests/` | 对应模块的自动化测试 |
 | `tools/` | 打包、图标导出、开发和发布快捷方式脚本 |
 | `qiaoqiao.spec` | PyInstaller 收集及 EXE 配置 |
@@ -231,7 +231,9 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 - 新样式集中到 `theme.py`，复用语义对象名与 `set_state()`，避免到处添加重复的局部 `setStyleSheet()`。
 - 像素边角复用 `pixel_shape()`，按设备像素比对齐，不对台阶轮廓抗锯齿；文字可抗锯齿。
 - 敲击反馈只为模型接纳的新按下触发，长按重复不重触发；仅保存每键一个短暂截止值，不保存事件序列、不落盘。
-- 背景点阵保持静态、低对比；隐藏窗口停止反馈定时器，不增加常驻装饰动画。
+- 键盘点阵保持静态、低对比，隐藏窗口停止反馈定时器。主窗口的装饰动画仅限 `assets/backgrounds/sky.gif`。
+  三页共用 `NightBackdrop`，城景和琴键保持静止，允许邮票和浮窗遮挡。只刷新天空区域，
+  隐藏、最小化、锁屏、休眠和准备退出时暂停，不增加常驻装饰定时器。
 - 图标原稿为 `assets/qiaoqiao-pixel.png`，通过 `tools/build_icon.py` 导出 ICO；保持最近邻缩放和像素边缘。
 - 窗口、托盘、EXE 和快捷方式共用应用图标，不分别维护不同图案。
 - 宠物独立使用 `assets/pet/qiaoqiao-v2/atlas.png` / `atlas.json`，以最近邻绘制到固定 128 × 128 逻辑画布；动作按接触线定位，不能逐帧按包围框居中，左右探身素材不能再次裁半幅。

@@ -31,6 +31,7 @@ def source_files():
         ROOT / name for name in (
             "run.py", "start.cmd", "build.cmd", "qiaoqiao.spec", "requirements.txt",
             "requirements-build.txt", "README.md", "DEVELOPMENT.md", ".gitignore",
+            "assets/backgrounds/sky.gif",
         )
     ]
     for folder, pattern in (

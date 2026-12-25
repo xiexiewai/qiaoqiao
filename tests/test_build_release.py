@@ -12,6 +12,15 @@ from tools.build_release import ROOT, isolated_environment, source_files
 
 
 class BuildEnvironmentTests(unittest.TestCase):
+    def test_background_assets_appear_once_in_source_snapshot(self):
+        backgrounds = ROOT / "assets" / "backgrounds"
+        files = source_files()
+        for name in ("city-night.png", "sky.gif", "piano.png"):
+            with self.subTest(name=name):
+                path = backgrounds / name
+                self.assertTrue(path.is_file())
+                self.assertEqual(files.count(path), 1)
+
     def test_monthly_report_assets_appear_once_in_source_snapshot(self):
         assets = ROOT / "assets" / "monthly_review"
         files = source_files()

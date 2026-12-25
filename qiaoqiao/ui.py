@@ -22,8 +22,9 @@ from .layouts import DEFAULT_LAYOUT, LAYOUTS, LAYOUT_BY_ID
 from .trends import IntradayBarChart, TrendPage
 from .theme import (
     BACKGROUND, BOARD, BORDER, GRID, KEY_DISABLED, KEY_IDLE, KEY_MUTED, MINT, MUTED,
-    PINK, SHADOW, STYLE, HeatLegend, PixelButton, PixelDateEdit, PixelIconLabel, PixelStatusLabel, PixelToolButton,
-    PixelTotalLabel, HoverInfoPopup, blend, configure_calendar, draw_icon, heat_color, key_ink, palette,
+    PINK, SHADOW, STYLE, HeatLegend, HoverInfoPopup, NightBackdrop, PixelButton, PixelDateEdit,
+    PixelIconLabel, PixelStatusLabel, PixelToolButton, PixelTotalLabel, blend, configure_calendar, draw_icon,
+    heat_color, key_ink, palette,
     pixel_icon, pixel_shape, set_state,
 )
 
@@ -528,6 +529,7 @@ class StatsWindow(QMainWindow):
         body = QWidget()
         body.setObjectName("body")
         self.setCentralWidget(body)
+        self.backdrop = NightBackdrop(body)
         layout = QVBoxLayout(body)
         layout.setContentsMargins(28, 18, 28, 16)
         layout.setSpacing(10)
@@ -632,11 +634,11 @@ class StatsWindow(QMainWindow):
         self.today_button.clicked.connect(self.go_today)
         toolbar.addWidget(self.today_button)
         keyboard_page_layout.addLayout(toolbar)
-        separator = QFrame()
-        separator.setObjectName("divider")
-        separator.setFrameShape(QFrame.Shape.HLine)
-        separator.setFixedHeight(1)
-        keyboard_page_layout.addWidget(separator)
+        self.separator = QFrame()
+        self.separator.setObjectName("divider")
+        self.separator.setFrameShape(QFrame.Shape.HLine)
+        self.separator.setFixedHeight(1)
+        keyboard_page_layout.addWidget(self.separator)
 
         summary_block = QVBoxLayout()
         summary_block.setSpacing(0)
@@ -729,9 +731,9 @@ class StatsWindow(QMainWindow):
             math.ceil(max(layout_metrics.horizontalAdvance(f"键盘布局：{preset.name}") for preset in LAYOUTS)) + 70
         )
         footer.addWidget(self.layout_button)
-        info = QLabel("所有键盘")
-        info.setObjectName("muted")
-        footer.addWidget(info)
+        self.footer_info = QLabel("所有键盘")
+        self.footer_info.setObjectName("muted")
+        footer.addWidget(self.footer_info)
         footer.addStretch()
         self.save_label = PixelStatusLabel("本地数据", "saved")
         self.save_label.setObjectName("muted")
@@ -748,11 +750,38 @@ class StatsWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._tab_changed)
         self.tabs.tabBarClicked.connect(self._album_tab_clicked)
         self._update_controls()
+        for widget in (body, self.tabs, self.separator, self.footer_info, self.save_label):
+            widget.installEventFilter(self)
+
+    def _position_backdrop(self) -> None:
+        body = self.centralWidget()
+        self.backdrop.setGeometry(body.rect())
+        page = self.tabs.currentWidget()
+        edge = self.separator if page is self.keyboard_page else page
+        city_bottom = edge.mapTo(body, QPoint()).y()
+        # Clip the ornament between the labels without moving it off the window center.
+        gap = 8
+        left = self.footer_info.x() + self.footer_info.width() + gap
+        save = self.save_label.geometry()
+        height = self.backdrop.piano.height()
+        top = save.y() + (save.height() - height) // 2
+        piano_area = QRect(left, top, max(0, save.left() - gap - left), height)
+        self.backdrop.set_regions(city_bottom, piano_area)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
+            self._position_backdrop()
+        return super().eventFilter(watched, event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._position_backdrop()
 
     def _tab_changed(self, index: int) -> None:
         changed = index != self._last_tab_index
         self._last_tab_index = index
         self.layout_button.setVisible(index == 0)
+        self._position_backdrop()
         self._trend_force_refresh = True
         self._hide_hover_tip(animated=False)
         QToolTip.hideText()
@@ -1042,8 +1071,10 @@ class StatsWindow(QMainWindow):
             self.hidden_to_tray.emit()
 
     def changeEvent(self, event):
-        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
-            QTimer.singleShot(0, self._hide_minimized)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.backdrop.sync_playback()
+            if self.isMinimized():
+                QTimer.singleShot(0, self._hide_minimized)
         super().changeEvent(event)
 
     def _hide_minimized(self):
