@@ -16,8 +16,8 @@ from qiaoqiao.layouts import LAYOUTS
 from qiaoqiao.runtime import Runtime
 from qiaoqiao.storage import Database
 from qiaoqiao.theme import (
-    ERROR, ICON_NAMES, KEY_IDLE, MINT, MUTED, PINK, TEXT, NightBackdrop, PixelStatusLabel,
-    heat_color, pixel_icon, pixel_icon_pixmap,
+    ERROR, ICON_NAMES, KEY_IDLE, MINT, MUTED, PINK, SHADOW, TEXT, NightBackdrop, PixelStatusLabel,
+    blend, heat_color, pixel_icon, pixel_icon_pixmap,
 )
 from qiaoqiao.ui import SHORT_ARROW_LABELS, StatsWindow
 
@@ -50,6 +50,7 @@ class AppTests(unittest.TestCase):
         self.database = Database(Path(self.temp.name) / "counts.sqlite3")
         self.database.initialize()
         self.controller = Controller(APPLICATION, self.database, FakeListener)
+        self.initial_window_size = self.controller.window.size()
         self.controller._tray_tip_shown = True
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True):
             self.controller.start()
@@ -506,6 +507,9 @@ class AppTests(unittest.TestCase):
 
     def test_keyboard_fits_at_startup_size_without_scrolling(self):
         window = self.controller.window
+        # Windows can constrain the first show to a short desktop at high DPI.
+        # Exercise the size requested by StatsWindow on every display.
+        window.resize(self.initial_window_size)
         scroll = next(area for area in window.keyboard_page.findChildren(QScrollArea)
                       if area.widget() is window.keyboard)
         for layout in LAYOUTS:
@@ -546,6 +550,34 @@ class AppTests(unittest.TestCase):
                     self.assertEqual(
                         colors["1e"], heat_color(math.log1p(100) / math.log1p(keyboard.heat_maximum())),
                     )
+
+    def test_idle_and_hot_keycaps_have_highlight_lower_edge_and_shadow(self):
+        keyboard = self.controller.window.keyboard
+        keyboard.set_counts({"39": 123456789012}, set())
+        keyboard.hovered = None
+        image = keyboard.grab().toImage()
+        dpr = image.devicePixelRatio()
+        rects = {key.key_id: rect for key, rect in keyboard.key_rects()}
+        for key_id, fill in (("1e", QColor(KEY_IDLE)), ("39", heat_color(1))):
+            with self.subTest(key_id=key_id):
+                rect = rects[key_id]
+                x = round(rect.center().x() * dpr)
+                self.assertEqual(image.pixelColor(x, round((rect.top() + 1) * dpr)),
+                                 blend(fill, "#FFF8EE", .19))
+                self.assertEqual(image.pixelColor(x, round((rect.bottom() - 3) * dpr)),
+                                 blend(fill, SHADOW, .23))
+                self.assertEqual(image.pixelColor(x, round((rect.bottom() + 2) * dpr)), QColor(SHADOW))
+
+    def test_keycap_lines_keep_exact_values_and_skip_fn_count(self):
+        window = self.controller.window
+        window.set_keyboard_layout("laptop")
+        keyboard = window.keyboard
+        keys = {key.key_id: key for key in keyboard.keyboard_layout.keys}
+        self.assertEqual(keyboard._key_lines(keys["1e"], 0), ("A", "0"))
+        self.assertEqual(keyboard._key_lines(keys["39"], 6430), ("Space  6,430", ""))
+        self.assertEqual(keyboard._key_lines(keys["e0_48"], 123456789012), ("\u2191  123,456,789,012", ""))
+        self.assertEqual(keyboard._key_lines(keys["e0_4b"], 1234), ("\u2190", "1,234"))
+        self.assertEqual(keyboard._key_lines(keys[None], 0), ("Fn", ""))
 
     def test_extreme_counts_fit_all_layouts_including_half_height_arrows(self):
         window = self.controller.window

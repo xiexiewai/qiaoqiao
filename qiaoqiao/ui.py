@@ -17,18 +17,18 @@ from .achievements import Badge
 from .album_view import AchievementNotice, AlbumPage
 from .backup import MIN_DAY, Backup, select_counts
 from .core import Counts, CounterModel, date_range, half_hour, move_date
-from .keys import key_name
+from .keys import Key, key_name
 from .layouts import DEFAULT_LAYOUT, LAYOUTS, LAYOUT_BY_ID
 from .trends import IntradayBarChart, TrendPage
 from .theme import (
-    BACKGROUND, BOARD, BORDER, GRID, KEY_DISABLED, KEY_IDLE, KEY_MUTED, MINT, MUTED,
-    PINK, SHADOW, STYLE, HeatLegend, HoverInfoPopup, NightBackdrop, PixelButton, PixelDateEdit,
-    PixelIconLabel, PixelStatusLabel, PixelToolButton, PixelTotalLabel, blend, configure_calendar, draw_icon,
-    heat_color, key_ink, palette,
-    pixel_icon, pixel_shape, set_state,
+    BACKGROUND, BOARD, GRID, KEY_DISABLED, KEY_IDLE, KEY_MUTED, MUTED, STYLE,
+    HeatLegend, HoverInfoPopup, NightBackdrop, PixelButton, PixelDateEdit,
+    PixelIconLabel, PixelStatusLabel, PixelToolButton, PixelTotalLabel, blend, configure_calendar,
+    heat_color, key_ink, paint_keycap, palette, pixel_icon, pixel_shape, set_state,
 )
 
-SHORT_ARROW_LABELS = {"e0_48": "\u2191", "e0_50": "\u2193"}
+SHORT_ARROW_LABELS = {"e0_48": "\u2191", "e0_50": "\u2193", "e0_4b": "\u2190", "e0_4d": "\u2192"}
+MIN_KEY_FONT_PX = 10
 
 
 def application_icon() -> QIcon:
@@ -268,14 +268,6 @@ class KeyboardWidget(QWidget):
         self._feedback_timer = QTimer(self)
         self._feedback_timer.setInterval(33)
         self._feedback_timer.timeout.connect(self._advance_feedback)
-        self._arrow_icons = {
-            key: self.style().standardIcon(icon) for key, icon in (
-                ("e0_48", QStyle.StandardPixmap.SP_ArrowUp),
-                ("e0_50", QStyle.StandardPixmap.SP_ArrowDown),
-                ("e0_4b", QStyle.StandardPixmap.SP_ArrowLeft),
-                ("e0_4d", QStyle.StandardPixmap.SP_ArrowRight),
-            )
-        }
         self.set_keyboard_layout(DEFAULT_LAYOUT)
 
     def sizeHint(self):
@@ -292,29 +284,40 @@ class KeyboardWidget(QWidget):
         self.updateGeometry()
         self.update()
 
-    def key_rects(self) -> list[tuple[object, QRectF]]:
+    def key_rects(self) -> list[tuple[Key, QRectF]]:
         width, height = self.keyboard_layout.width, self.keyboard_layout.height
         unit = min((self.width() - 32) / width, (self.height() - 32) / height)
         left, top = (self.width() - width * unit) / 2, (self.height() - height * unit) / 2
-        return [
-            (key, QRectF(left + key.x * unit + 2, top + key.y * unit + 2,
-                         key.width * unit - 7, key.height * unit - 7))
-            for key in self.keyboard_layout.keys
-        ]
+        # Round shared cell boundaries before reserving the gaps and shadow.
+        rects = []
+        for key in self.keyboard_layout.keys:
+            x = round(left + key.x * unit) + 2
+            y = round(top + key.y * unit) + 2
+            right = round(left + (key.x + key.width) * unit) - 3
+            bottom = round(top + (key.y + key.height) * unit) - 4
+            rects.append((key, QRectF(x, y, right - x, bottom - y)))
+        return rects
+
+    @staticmethod
+    def _key_lines(key: Key, count: int) -> tuple[str, str]:
+        label = SHORT_ARROW_LABELS.get(key.key_id, key.label)
+        if key.key_id is None:
+            return label, ""
+        if key.key_id == "39" or key.height < 1:
+            return f"{label}  {count:,}", ""
+        return label, f"{count:,}"
 
     def _update_minimum_size(self):
-        metrics = QFontMetricsF(QFont("Consolas", 7, QFont.Weight.DemiBold))
-        label_metrics = QFontMetricsF(QFont("Consolas", 7))
-        # Leave vertical room for two readable text lines and a hard shadow.
-        unit = max(46, math.ceil(metrics.height() + label_metrics.height() + 18))
+        font = QFont("Consolas", -1, QFont.Weight.Bold)
+        font.setPixelSize(MIN_KEY_FONT_PX)
+        metrics = QFontMetricsF(font)
+        unit = 46
         for key in self.keyboard_layout.keys:
-            if key.key_id is None:
-                continue
-            content_width = metrics.horizontalAdvance(f"{self.counts.get(key.key_id, 0):,}") + 21
+            label, value = self._key_lines(key, self.counts.get(key.key_id, 0))
+            # Five pixels between caps, six for text padding and one for rounding.
+            content_width = max(metrics.horizontalAdvance(label), metrics.horizontalAdvance(value)) + 12
             if key.height < 1:
-                content_width += metrics.horizontalAdvance(SHORT_ARROW_LABELS[key.key_id]) + 10
-                unit = max(unit, (metrics.height() + 15) / key.height)
-            content_width = max(content_width, label_metrics.horizontalAdvance(key.label) + 21)
+                unit = max(unit, (metrics.height() + 12) / key.height)
             unit = max(unit, content_width / key.width)
         # Both dimensions grow together, including for half-height laptop arrows.
         self.setMinimumSize(
@@ -413,59 +416,37 @@ class KeyboardWidget(QWidget):
                 fill = heat_color(ratio)
             else:
                 fill = QColor(KEY_IDLE)
-            # The outline and face displacement fit within the key's reserved
-            # gap, including the two half-height laptop arrows.
-            pixel_shape(painter, rect.translated(0, 3), SHADOW, 3)
-            edge = MINT if pressed else PINK if hovered else (
-                blend(fill, "#FFFFFF", .19) if count else BORDER
-            )
-            pixel_shape(painter, rect, edge, 3)
-            face = rect.adjusted(2, 2, -2, -4)
-            if pressed:
-                face.translate(0, 2)
-            pixel_shape(painter, face, fill, 2)
-            painter.fillRect(QRectF(face.x() + 3, face.y() + 1, face.width() - 6, 1),
-                             blend(fill, "#FFFFFF", .16))
+            face = paint_keycap(painter, rect, fill, pressed=pressed, hovered=hovered)
+            label, value = self._key_lines(key, count)
             ink = key_ink(fill) if count else QColor(KEY_MUTED)
-            painter.setPen(ink)
             if key.key_id is None:
-                painter.setPen(QColor(MUTED))
-                painter.setFont(QFont("Consolas", 9))
-                painter.drawText(face, Qt.AlignmentFlag.AlignCenter, key.label)
-                continue
-            if key.height < 1:
-                # Short laptop arrows keep the label and exact count on one line.
-                painter.setFont(QFont("Consolas", 7, QFont.Weight.DemiBold))
-                text_rect = face.adjusted(4, 0, -4, 0)
-                painter.drawText(
-                    text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    SHORT_ARROW_LABELS[key.key_id],
-                )
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{count:,}")
-                continue
-            label_font = QFont("Consolas", 8 if len(key.label) > 5 else 9)
-            painter.setFont(label_font)
-            label_rect = QRectF(face.x() + 4, face.y() + 2, face.width() - 8, 17)
-            while painter.fontMetrics().horizontalAdvance(key.label) > label_rect.width() and label_font.pointSizeF() > 7:
-                label_font.setPointSizeF(label_font.pointSizeF() - 0.5)
-                painter.setFont(label_font)
-            if key.key_id in self._arrow_icons:
-                draw_icon(painter, QRectF(label_rect.x(), label_rect.y() + 2, 12, 12),
-                          self._arrow_icons[key.key_id], ink)
+                self._draw_key_text(painter, face, label, QColor(MUTED), 15)
+            elif not value:
+                # Space and the laptop's half-height arrows share one centered line.
+                self._draw_key_text(painter, face, label, ink, 12 if key.height < 1 else 17)
             else:
-                painter.drawText(label_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, key.label)
-            value_rect = face.adjusted(4, 19, -4, -1)
-            value_font = QFont("Consolas", 10, QFont.Weight.DemiBold)
-            painter.setFont(value_font)
-            text = f"{count:,}"
-            while painter.fontMetrics().horizontalAdvance(text) > value_rect.width() and value_font.pointSizeF() > 7:
-                value_font.setPointSizeF(value_font.pointSizeF() - 0.5)
-                painter.setFont(value_font)
-            painter.setPen(ink)
-            painter.drawText(value_rect, Qt.AlignmentFlag.AlignCenter, text)
+                family = "Segoe UI Symbol" if key.key_id in SHORT_ARROW_LABELS else "Consolas"
+                self._draw_key_text(painter, face, label, ink, 18 if len(label) == 1 else 15,
+                                    offset=-8, family=family)
+                self._draw_key_text(painter, face, value, blend(ink, fill, .09 if count else .32),
+                                    13, offset=9, bold=False)
             if key.key_id in ("21", "24"):
-                painter.fillRect(QRectF(face.center().x() - 4, face.bottom() - 1, 8, 1),
-                                 blend(fill, ink, .3))
+                ridge_y = face.bottom() if feedback else face.bottom() + 1
+                painter.fillRect(QRectF(int(face.center().x()) - 5, ridge_y, 10, 2),
+                                 blend(fill, ink, .52))
+
+    @staticmethod
+    def _draw_key_text(painter: QPainter, face: QRectF, text: str, ink: QColor, size: int, *,
+                       offset: int = 0, bold: bool = True, family: str = "Consolas") -> None:
+        font = QFont(family)
+        font.setBold(bold)
+        font.setPixelSize(size)
+        while size > MIN_KEY_FONT_PX and QFontMetricsF(font).horizontalAdvance(text) > face.width() - 6:
+            size -= 1
+            font.setPixelSize(size)
+        painter.setFont(font)
+        painter.setPen(ink)
+        painter.drawText(face.translated(0, offset), Qt.AlignmentFlag.AlignCenter, text)
 
     def mouseMoveEvent(self, event):
         for key, rect in self.key_rects():

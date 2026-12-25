@@ -422,6 +422,25 @@ def pixel_shape(painter: QPainter, rect: QRectF, fill: str | QColor, cut: float 
     ]))
 
 
+def paint_keycap(painter: QPainter, rect: QRectF, fill: QColor, *, pressed: bool, hovered: bool) -> QRectF:
+    """Draw the stepped cap and return the face above its lower edge."""
+    # Keep the short laptop arrows clear of the corners and lower edge.
+    cut = 2 if rect.height() < 28 else 4
+    pixel_shape(painter, rect.adjusted(0, 2, 0, 3), SHADOW, cut)
+    cap = rect.translated(0, 2 if pressed else 0)
+    if pressed or hovered:
+        # Keep the top of the outline fixed as the face moves into its shadow.
+        pixel_shape(painter, rect.united(cap), MINT if pressed else PINK, cut)
+        pixel_shape(painter, cap.adjusted(2, 2, -2, -2), fill, cut)
+    else:
+        pixel_shape(painter, cap, fill, cut)
+        painter.fillRect(QRectF(cap.left() + cut, cap.top(), cap.width() - 2 * cut, 2),
+                         blend(fill, "#FFF8EE", .19))
+        painter.fillRect(QRectF(cap.left() + cut, cap.bottom() - cut, cap.width() - 2 * cut, cut),
+                         blend(fill, SHADOW, .23))
+    return cap.adjusted(0, 0, 0, -cut)
+
+
 def draw_icon(painter: QPainter, rect: QRectF, icon: QIcon, ink: str | QColor) -> None:
     pixmap = icon.pixmap(rect.size().toSize(), painter.device().devicePixelRatioF())
     tint = QPainter(pixmap)
