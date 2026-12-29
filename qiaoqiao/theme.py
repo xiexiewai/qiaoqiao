@@ -740,7 +740,10 @@ def configure_calendar(calendar: QCalendarWidget) -> None:
         button.setIcon(icon)
 
 
-def control_face(painter: QPainter, widget: QWidget, down: bool = False, checked: bool = False) -> QRectF:
+def control_face(
+    painter: QPainter, widget: QWidget, down: bool = False, checked: bool = False,
+    *, review_progress: float | None = None,
+) -> QRectF:
     rect = QRectF(widget.rect()).adjusted(0, 0, 0, -3)
     pixel_shape(painter, rect.translated(0, 3), SHADOW, 3)
     if down:
@@ -748,10 +751,22 @@ def control_face(painter: QPainter, widget: QWidget, down: bool = False, checked
     border = MINT if widget.hasFocus() else PINK if checked or widget.underMouse() else BORDER
     fill = "#342A40" if checked or down else "#30283E" if widget.underMouse() else "#24202F"
     if not widget.isEnabled():
-        border, fill = "#383044", "#211E2D"
+        border = "#383044" if review_progress is None else "#57465F"
+        fill = "#211E2D"
+    elif review_progress is not None:
+        border = MINT if widget.hasFocus() or not widget.underMouse() else PINK
+        fill = "#20463F"
     pixel_shape(painter, rect, border, 3)
     inset = 2 if widget.hasFocus() else 1
-    pixel_shape(painter, rect.adjusted(inset, inset, -inset, -inset), fill, 2)
+    inner = rect.adjusted(inset, inset, -inset, -inset)
+    pixel_shape(painter, inner, fill, 2)
+    if review_progress is not None and 0 < review_progress < 1:
+        color = "#493760" if review_progress < 1 / 3 else "#63405F" if review_progress < 2 / 3 else "#75425B"
+        # Clip the full face so the moving edge stays straight and the corners stay stepped.
+        painter.save()
+        painter.setClipRect(QRectF(inner.x(), inner.y(), inner.width() * review_progress, inner.height()))
+        pixel_shape(painter, inner, color, 2)
+        painter.restore()
     if checked:
         painter.fillRect(rect.adjusted(5, rect.height() - 3, -5, -1), QColor(PINK))
     return rect
@@ -760,9 +775,12 @@ def control_face(painter: QPainter, widget: QWidget, down: bool = False, checked
 def paint_button(widget: QPushButton | QToolButton) -> None:
     painter = QPainter(widget)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-    rect = control_face(painter, widget, widget.isDown(), widget.isChecked())
-    normal = MINT if widget.objectName() == "monthlyReview" else TEXT
-    ink = "#796F86" if not widget.isEnabled() else PINK if widget.isChecked() else normal
+    progress = widget.property("reviewProgress") if widget.objectName() == "monthlyReview" else None
+    rect = control_face(painter, widget, widget.isDown(), widget.isChecked(), review_progress=progress)
+    if progress is not None:
+        ink = MINT if widget.isEnabled() else "#DFD3E5"
+    else:
+        ink = "#796F86" if not widget.isEnabled() else PINK if widget.isChecked() else TEXT
     content = rect.adjusted(10, 0, -10, 0)
     if widget.menu() is not None:
         draw_icon(painter, QRectF(rect.right() - 23, rect.center().y() - 6, 12, 12),

@@ -54,20 +54,46 @@ class MonthlyReviewAppTests(unittest.TestCase):
         dialog.selectFile(str(self.path))
         return dialog
 
+    def button_colors(self, *positions):
+        image = self.button.grab().toImage()
+        scale = image.devicePixelRatio()
+        # Sample above the text and icon, inside the button face.
+        return [image.pixelColor(round(x * scale), round(5 * scale)).name() for x in positions]
+
+    def test_progress_fill_advances_while_disabled_and_resumes_after_backup(self):
+        self.assertEqual(self.button_colors(5, 104), ["#20463f", "#20463f"])
+        empty = "#211e2d"
+        for day, edge, fill in (
+            (6, 5, empty),
+            (12, 25, "#493760"),
+            (19, 54, "#63405f"),
+            (31, 103, "#75425b"),
+        ):
+            with self.subTest(day=day):
+                self.clock.now.return_value = datetime(2026, 12, day)
+                self.controller.tick()
+                self.assertFalse(self.button.isEnabled())
+                self.assertEqual(self.button_colors(edge - 2, edge + 1), [fill, empty])
+        self.controller.export_data()
+        self.assertEqual(self.button_colors(5, 90), [empty, empty])
+        self.controller._data_dialog.reject()
+        self.assertEqual(self.button_colors(5, 90), ["#75425b", "#75425b"])
+
     def test_midnight_and_tray_restore_recheck_dates(self):
         self.assertTrue(self.button.isEnabled())
-        self.assertIn("2026年11月", self.button.toolTip())
+        self.assertEqual(self.button.toolTip(), "点击生成你的月度回顾吧")
         self.clock.now.return_value = datetime(2026, 12, 6)
         self.controller.tick()
         self.assertFalse(self.button.isEnabled())
-        self.assertIn("1日至5日", self.button.toolTip())
+        self.assertEqual(self.button.toolTip(), "月度数据积累中，下个月的月初就可以查看啦")
         self.controller.export_monthly_review()
         self.assertIsNone(self.controller._data_dialog)
         self.controller.window.close()
         self.clock.now.return_value = datetime(2027, 1, 1)
         self.controller.restore_window()
         self.assertTrue(self.button.isEnabled())
-        self.assertIn("2026年12月", self.button.toolTip())
+        self.assertEqual(self.button_colors(5, 104), ["#20463f", "#20463f"])
+        self.assertEqual(self.button.toolTip(), "点击生成你的月度回顾吧")
 
     def test_picker_cancel_backup_and_rollover(self):
         c = self.controller
@@ -100,6 +126,7 @@ class MonthlyReviewAppTests(unittest.TestCase):
         with patch("qiaoqiao.app.write_report", wraps=write_report) as write:
             self.choose_path().accept()
             self.assertEqual(c.window.save_label.text(), "正在生成月度回顾")
+            self.assertEqual(self.button_colors(5, 104), ["#211e2d", "#211e2d"])
             self.assertFalse(c.exit_action.isEnabled())
             self.assertFalse(c.export_action.isEnabled())
             self.assertFalse(c.request_exit())

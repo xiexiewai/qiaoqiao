@@ -3,7 +3,7 @@ from datetime import date
 
 from qiaoqiao.core import CounterModel
 from qiaoqiao.keys import PhysicalEvent
-from qiaoqiao.monthly_review import build_review, clock_label, review_month
+from qiaoqiao.monthly_review import build_review, clock_label, review_month, review_progress
 
 
 MONTH = date(2026, 11, 1)  # Five Sundays and Mondays, four of each other weekday.
@@ -22,6 +22,20 @@ class MonthlyReviewTests(unittest.TestCase):
         for first, length in ((date(2027, 3, 1), 28), (date(2028, 3, 1), 29),
                               (date(2027, 5, 1), 30), (date(2027, 1, 1), 31)):
             self.assertEqual(len(build_review(review_month(first), {}, {}).days), length)
+
+    def test_review_progress_resets_after_open_window_and_fills_at_rollover(self):
+        for today, expected in (
+            (date(2026, 12, 5), 1.0),
+            (date(2026, 12, 6), 0.0),
+            (date(2026, 12, 19), 0.5),
+            (date(2026, 12, 31), 25 / 26),
+            (date(2027, 1, 1), 1.0),
+            (date(2027, 2, 28), 22 / 23),
+            (date(2028, 2, 29), 23 / 24),
+            (date(2028, 4, 30), 24 / 25),
+        ):
+            with self.subTest(today=today):
+                self.assertAlmostEqual(review_progress(today), expected)
 
     def test_empty_month_ignores_zero_rows_and_preserves_previous(self):
         report = build_review(MONTH, {("2026-11-30", "1e"): 0, ("2026-10-31", "1e"): 50}, {})

@@ -9,6 +9,7 @@ from .core import Counts, IntradayCounts, SLOTS_PER_DAY, date_range, move_date
 from .keys import key_name
 
 Story = tuple[str, str]  # Optional title, then the supporting observation.
+REVIEW_OPEN_DAYS = 5
 TIME_WINDOWS = {
     "夜间钢琴演奏家": range(38, 48),
     "午夜独奏家": range(0, 10),
@@ -36,7 +37,15 @@ class MonthlyReview:
 def review_month(today: date) -> date | None:
     """Return the previous month's first day during the local export window."""
     first = today.replace(day=1)
-    return move_date(first, "month", -1) if today.day <= 5 and first > date.min else None
+    return move_date(first, "month", -1) if today.day <= REVIEW_OPEN_DAYS and first > date.min else None
+
+
+def review_progress(today: date) -> float:
+    """Fill from the first closed day until the next month's opening."""
+    if today.day <= REVIEW_OPEN_DAYS:
+        return 1.0
+    _, end = date_range("month", today)
+    return (today.day - REVIEW_OPEN_DAYS - 1) / (end.day - REVIEW_OPEN_DAYS)
 
 
 def _mean(values: tuple[int, ...]) -> int:

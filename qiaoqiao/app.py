@@ -19,7 +19,7 @@ from .achievements import BADGES, Badge
 from .backup import Backup, read_backup, select_counts, write_backup
 from .core import MILESTONE_INTERVAL, MilestoneTracker
 from .monthly_report import write_report
-from .monthly_review import review_month
+from .monthly_review import review_month, review_progress
 from .pet import PetWindow
 from .raw_input import RawInputListener
 from .runtime import Runtime, parse_runtime
@@ -492,16 +492,21 @@ class Controller(QObject):
         self.exit_action.setEnabled(self._transfer_kind is None)
         self._actions_day = datetime.now().date()
         month = review_month(self._actions_day)
-        self.window.monthly_button.setEnabled(available and month is not None)
+        button = self.window.monthly_button
+        button.setEnabled(available and month is not None)
+        progress = review_progress(self._actions_day) if available else None
+        if button.property("reviewProgress") != progress:
+            button.setProperty("reviewProgress", progress)
+            button.update()
         if self._transfer_kind == "monthly":
             tip = "正在生成月度回顾"
         elif not available:
             tip = "请等待当前数据操作完成"
         elif month is None:
-            tip = "每月1日至5日可生成上月回顾"
+            tip = "月度数据积累中，下个月的月初就可以查看啦"
         else:
-            tip = f"生成{month.year}年{month.month}月的敲击回顾"
-        self.window.monthly_button.setToolTip(tip)
+            tip = "点击生成你的月度回顾吧"
+        button.setToolTip(tip)
 
     def _end_data_flow(self) -> None:
         self._data_flow = False
